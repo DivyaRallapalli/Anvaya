@@ -1,0 +1,5639 @@
+---
+openapi: 3.1.0
+info:
+  title: Anvaya API
+  version: 1.0.0
+  description: Approved ARCH-003 P0 HTTP contract. Same-origin collector sessions
+    and isolated guest PaymentLink authorization. All online processing is simulated.
+    Use exact decimal strings for BIGINT identities and paise. Example hosts, credentials
+    and passwords are illustrative. See api-contracts-and-security-design.md for transaction
+    semantics, input bounds, error precedence and security configuration. Dates are
+    interpreted in IST; UTC timestamps use Z. Parsing errors return 400; value/domain
+    validation returns 422; unavailable owned resources return generic 404. All API
+    responses are no-store and carry X-Request-ID. The HTTPS production cookie uses
+    the __Host- prefix; local HTTP has a separate cookie name. All example workflows
+    use fictional data; some examples illustrate independent command branches.
+servers:
+- url: "/api/v1"
+  description: Same-origin API
+tags:
+- name: Account
+- name: Participants and groups
+- name: Collections
+- name: Obligations and payments
+- name: Payment links and reminders
+- name: Guest payer
+paths:
+  "/auth/csrf":
+    get:
+      tags:
+      - Account
+      operationId: getCsrf
+      summary: Obtain the session-bound CSRF token
+      description: Obtain the session-bound CSRF token. May create an anonymous session;
+        refresh after sign-in or sign-out.
+      security: []
+      x-prd-requirements:
+      - FR-001
+      - FR-002
+      - FR-003
+      - NFR-004
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+            Set-Cookie:
+              "$ref": "#/components/headers/SessionCookie"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CsrfBootstrap"
+              example:
+                token: "<csrf-token>"
+                headerName: X-CSRF-TOKEN
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailure"
+  "/auth/register":
+    post:
+      tags:
+      - Account
+      operationId: register
+      summary: Create collector account
+      description: Create collector account. Canonical email unique; registration
+        does not authenticate.
+      security:
+      - SessionCookie: []
+        CsrfHeader: []
+      x-prd-requirements:
+      - FR-001
+      responses:
+        '201':
+          description: Created
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Account"
+              example:
+                id: '101'
+                displayName: Ananya Sharma
+                email: ananya@example.com
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '403':
+          "$ref": "#/components/responses/Error403CsrfInvalidForbidden"
+        '409':
+          "$ref": "#/components/responses/Error409EmailAlreadyRegistered"
+        '413':
+          "$ref": "#/components/responses/Error413RequestTooLarge"
+        '415':
+          "$ref": "#/components/responses/Error415UnsupportedMediaType"
+        '422':
+          "$ref": "#/components/responses/Error422ValidationFailedPasswordPolicyViolation"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailureCommandOutcomeUnknown"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/RegisterRequest"
+            example:
+              displayName: Ananya Sharma
+              email: ananya@example.com
+              password: illustrative passphrase only
+  "/auth/sign-in":
+    post:
+      tags:
+      - Account
+      operationId: signIn
+      summary: Authenticate and rotate the session ID
+      description: Authenticate and rotate the session ID. Clear old CSRF token; refresh
+        bootstrap token before next unsafe operation. Unknown email and wrong password
+        return identical INVALID_CREDENTIALS.
+      security:
+      - SessionCookie: []
+        CsrfHeader: []
+      x-prd-requirements:
+      - FR-002
+      - NFR-004
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+            Set-Cookie:
+              "$ref": "#/components/headers/SessionCookie"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Account"
+              example:
+                id: '101'
+                displayName: Ananya Sharma
+                email: ananya@example.com
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401InvalidCredentials"
+        '403':
+          "$ref": "#/components/responses/Error403CsrfInvalidForbidden"
+        '413':
+          "$ref": "#/components/responses/Error413RequestTooLarge"
+        '415':
+          "$ref": "#/components/responses/Error415UnsupportedMediaType"
+        '422':
+          "$ref": "#/components/responses/Error422ValidationFailed"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailureCommandOutcomeUnknown"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SignInRequest"
+            example:
+              email: ananya@example.com
+              password: illustrative passphrase only
+  "/auth/sign-out":
+    post:
+      tags:
+      - Account
+      operationId: signOut
+      summary: Invalidate the authenticated session and expire cookie
+      description: Invalidate the authenticated session and expire cookie. No request
+        body.
+      security:
+      - SessionCookie: []
+        CsrfHeader: []
+      x-prd-requirements:
+      - FR-002
+      responses:
+        '204':
+          description: No content
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+            Set-Cookie:
+              "$ref": "#/components/headers/SessionCookie"
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401AuthenticationRequired"
+        '403':
+          "$ref": "#/components/responses/Error403CsrfInvalidForbidden"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailureCommandOutcomeUnknown"
+  "/auth/me":
+    get:
+      tags:
+      - Account
+      operationId: getMe
+      summary: Retrieve the authenticated account
+      description: Retrieve the authenticated account.
+      security:
+      - SessionCookie: []
+      x-prd-requirements:
+      - FR-003
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Account"
+              example:
+                id: '101'
+                displayName: Ananya Sharma
+                email: ananya@example.com
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401AuthenticationRequired"
+        '403':
+          "$ref": "#/components/responses/Error403Forbidden"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailure"
+  "/participants":
+    post:
+      tags:
+      - Participants and groups
+      operationId: createParticipant
+      summary: Create an owned participant
+      description: Create an owned participant. Contacts optional; names need not
+        be unique.
+      security:
+      - SessionCookie: []
+        CsrfHeader: []
+      x-prd-requirements:
+      - FR-005
+      responses:
+        '201':
+          description: Created
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+            Location:
+              description: "/api/v1/participants/{p}"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Participant"
+              example:
+                id: '51'
+                name: Arjun Rao
+                contactEmail: 
+                contactPhone: 
+                createdAt: '2026-12-20T08:30:00Z'
+                updatedAt: '2026-12-20T08:30:00Z'
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401AuthenticationRequired"
+        '403':
+          "$ref": "#/components/responses/Error403CsrfInvalidForbidden"
+        '413':
+          "$ref": "#/components/responses/Error413RequestTooLarge"
+        '415':
+          "$ref": "#/components/responses/Error415UnsupportedMediaType"
+        '422':
+          "$ref": "#/components/responses/Error422ValidationFailed"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailureCommandOutcomeUnknown"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ParticipantCreate"
+            example:
+              name: Arjun Rao
+    get:
+      tags:
+      - Participants and groups
+      operationId: listParticipants
+      summary: List owned participants ordered by ID ascending
+      description: List owned participants ordered by ID ascending.
+      security:
+      - SessionCookie: []
+      x-prd-requirements:
+      - FR-005
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ParticipantPage"
+              example:
+                items:
+                - id: '51'
+                  name: Arjun Rao
+                  contactEmail: 
+                  contactPhone: 
+                  createdAt: '2026-12-20T08:30:00Z'
+                  updatedAt: '2026-12-20T08:30:00Z'
+                - id: '52'
+                  name: Meera Shah
+                  contactEmail: 
+                  contactPhone: 
+                  createdAt: '2026-12-20T08:30:00Z'
+                  updatedAt: '2026-12-20T08:30:00Z'
+                - id: '53'
+                  name: Kabir Jain
+                  contactEmail: 
+                  contactPhone: 
+                  createdAt: '2026-12-20T08:30:00Z'
+                  updatedAt: '2026-12-20T08:30:00Z'
+                page: 0
+                size: 25
+                totalItems: '3'
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401AuthenticationRequired"
+        '403':
+          "$ref": "#/components/responses/Error403Forbidden"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailure"
+      parameters:
+      - "$ref": "#/components/parameters/Page"
+      - "$ref": "#/components/parameters/Size"
+  "/participants/{p}":
+    get:
+      tags:
+      - Participants and groups
+      operationId: getParticipant
+      summary: Retrieve an owned participant
+      description: Retrieve an owned participant.
+      security:
+      - SessionCookie: []
+      x-prd-requirements:
+      - FR-005
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Participant"
+              example:
+                id: '51'
+                name: Arjun Rao
+                contactEmail: 
+                contactPhone: 
+                createdAt: '2026-12-20T08:30:00Z'
+                updatedAt: '2026-12-20T08:30:00Z'
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401AuthenticationRequired"
+        '403':
+          "$ref": "#/components/responses/Error403Forbidden"
+        '404':
+          "$ref": "#/components/responses/Error404ResourceNotFound"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailure"
+      parameters:
+      - name: p
+        in: path
+        required: true
+        schema:
+          "$ref": "#/components/schemas/EntityId"
+        description: Owner-scoped participant or payment (as named by path) ID.
+    put:
+      tags:
+      - Participants and groups
+      operationId: updateParticipant
+      summary: Replace editable participant fields
+      description: Replace editable participant fields. Null clears the corresponding
+        contact. Issued names remain frozen.
+      security:
+      - SessionCookie: []
+        CsrfHeader: []
+      x-prd-requirements:
+      - FR-005
+      - FR-014
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Participant"
+              example:
+                id: '51'
+                name: Arjun Rao
+                contactEmail: 
+                contactPhone: 
+                createdAt: '2026-12-20T08:30:00Z'
+                updatedAt: '2026-12-20T08:30:00Z'
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401AuthenticationRequired"
+        '403':
+          "$ref": "#/components/responses/Error403CsrfInvalidForbidden"
+        '404':
+          "$ref": "#/components/responses/Error404ResourceNotFound"
+        '413':
+          "$ref": "#/components/responses/Error413RequestTooLarge"
+        '415':
+          "$ref": "#/components/responses/Error415UnsupportedMediaType"
+        '422':
+          "$ref": "#/components/responses/Error422ValidationFailed"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailureCommandOutcomeUnknown"
+      parameters:
+      - name: p
+        in: path
+        required: true
+        schema:
+          "$ref": "#/components/schemas/EntityId"
+        description: Owner-scoped participant or payment (as named by path) ID.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ParticipantUpdate"
+            example:
+              name: Arjun Rao
+              contactEmail: 
+              contactPhone: 
+  "/groups":
+    post:
+      tags:
+      - Participants and groups
+      operationId: createGroup
+      summary: Create an owned named group
+      description: Create an owned named group.
+      security:
+      - SessionCookie: []
+        CsrfHeader: []
+      x-prd-requirements:
+      - FR-006
+      responses:
+        '201':
+          description: Created
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+            Location:
+              description: "/api/v1/groups/{g}"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Group"
+              example:
+                id: '21'
+                name: Tuition group
+                memberCount: '0'
+                createdAt: '2026-12-20T08:30:00Z'
+                updatedAt: '2026-12-20T08:30:00Z'
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401AuthenticationRequired"
+        '403':
+          "$ref": "#/components/responses/Error403CsrfInvalidForbidden"
+        '413':
+          "$ref": "#/components/responses/Error413RequestTooLarge"
+        '415':
+          "$ref": "#/components/responses/Error415UnsupportedMediaType"
+        '422':
+          "$ref": "#/components/responses/Error422ValidationFailed"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailureCommandOutcomeUnknown"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/GroupCreate"
+            example:
+              name: Tuition group
+    get:
+      tags:
+      - Participants and groups
+      operationId: listGroups
+      summary: List owned groups ordered by ID ascending
+      description: List owned groups ordered by ID ascending.
+      security:
+      - SessionCookie: []
+      x-prd-requirements:
+      - FR-006
+      - FR-007
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/GroupPage"
+              example:
+                items:
+                - id: '21'
+                  name: Tuition group
+                  memberCount: '3'
+                  createdAt: '2026-12-20T08:30:00Z'
+                  updatedAt: '2026-12-20T08:30:00Z'
+                page: 0
+                size: 25
+                totalItems: '1'
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401AuthenticationRequired"
+        '403':
+          "$ref": "#/components/responses/Error403Forbidden"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailure"
+      parameters:
+      - "$ref": "#/components/parameters/Page"
+      - "$ref": "#/components/parameters/Size"
+  "/groups/{g}":
+    get:
+      tags:
+      - Participants and groups
+      operationId: getGroup
+      summary: Retrieve an owned group
+      description: Retrieve an owned group.
+      security:
+      - SessionCookie: []
+      x-prd-requirements:
+      - FR-006
+      - FR-007
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Group"
+              example:
+                id: '21'
+                name: Tuition group
+                memberCount: '3'
+                createdAt: '2026-12-20T08:30:00Z'
+                updatedAt: '2026-12-20T08:30:00Z'
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401AuthenticationRequired"
+        '403':
+          "$ref": "#/components/responses/Error403Forbidden"
+        '404':
+          "$ref": "#/components/responses/Error404ResourceNotFound"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailure"
+      parameters:
+      - name: g
+        in: path
+        required: true
+        schema:
+          "$ref": "#/components/schemas/EntityId"
+        description: Owner-scoped group ID.
+  "/groups/{g}/members":
+    get:
+      tags:
+      - Participants and groups
+      operationId: listMembers
+      summary: List participants with current membership in owned group, ordered by
+        participant ID
+      description: List participants with current membership in owned group, ordered
+        by participant ID.
+      security:
+      - SessionCookie: []
+      x-prd-requirements:
+      - FR-006
+      - FR-007
+      - FR-008
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ParticipantPage"
+              example:
+                items:
+                - id: '51'
+                  name: Arjun Rao
+                  contactEmail: 
+                  contactPhone: 
+                  createdAt: '2026-12-20T08:30:00Z'
+                  updatedAt: '2026-12-20T08:30:00Z'
+                - id: '52'
+                  name: Meera Shah
+                  contactEmail: 
+                  contactPhone: 
+                  createdAt: '2026-12-20T08:30:00Z'
+                  updatedAt: '2026-12-20T08:30:00Z'
+                - id: '53'
+                  name: Kabir Jain
+                  contactEmail: 
+                  contactPhone: 
+                  createdAt: '2026-12-20T08:30:00Z'
+                  updatedAt: '2026-12-20T08:30:00Z'
+                page: 0
+                size: 25
+                totalItems: '3'
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401AuthenticationRequired"
+        '403':
+          "$ref": "#/components/responses/Error403Forbidden"
+        '404':
+          "$ref": "#/components/responses/Error404ResourceNotFound"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailure"
+      parameters:
+      - name: g
+        in: path
+        required: true
+        schema:
+          "$ref": "#/components/schemas/EntityId"
+        description: Owner-scoped group ID.
+      - "$ref": "#/components/parameters/Page"
+      - "$ref": "#/components/parameters/Size"
+  "/groups/{g}/members/{p}":
+    put:
+      tags:
+      - Participants and groups
+      operationId: addMember
+      summary: Add owned participant to owned group under group lock
+      description: Add owned participant to owned group under group lock. No request
+        body. Existing membership returns original joinedAt.
+      security:
+      - SessionCookie: []
+        CsrfHeader: []
+      x-prd-requirements:
+      - FR-006
+      responses:
+        '201':
+          description: Created
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Membership"
+              example:
+                groupId: '21'
+                participantId: '51'
+                joinedAt: '2026-12-20T08:30:00Z'
+        '200':
+          description: Successful response
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Membership"
+              example:
+                groupId: '21'
+                participantId: '51'
+                joinedAt: '2026-12-20T08:30:00Z'
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401AuthenticationRequired"
+        '403':
+          "$ref": "#/components/responses/Error403CsrfInvalidForbidden"
+        '404':
+          "$ref": "#/components/responses/Error404ResourceNotFound"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailureCommandOutcomeUnknown"
+      parameters:
+      - name: g
+        in: path
+        required: true
+        schema:
+          "$ref": "#/components/schemas/EntityId"
+        description: Owner-scoped group ID.
+      - name: p
+        in: path
+        required: true
+        schema:
+          "$ref": "#/components/schemas/EntityId"
+        description: Owner-scoped participant or payment (as named by path) ID.
+    delete:
+      tags:
+      - Participants and groups
+      operationId: removeMember
+      summary: Remove membership under group lock, including already absent membership
+        when both parents are owned
+      description: Remove membership under group lock, including already absent membership
+        when both parents are owned. No request body. Preserve issued history.
+      security:
+      - SessionCookie: []
+        CsrfHeader: []
+      x-prd-requirements:
+      - FR-008
+      responses:
+        '204':
+          description: No content
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401AuthenticationRequired"
+        '403':
+          "$ref": "#/components/responses/Error403CsrfInvalidForbidden"
+        '404':
+          "$ref": "#/components/responses/Error404ResourceNotFound"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailureCommandOutcomeUnknown"
+      parameters:
+      - name: g
+        in: path
+        required: true
+        schema:
+          "$ref": "#/components/schemas/EntityId"
+        description: Owner-scoped group ID.
+      - name: p
+        in: path
+        required: true
+        schema:
+          "$ref": "#/components/schemas/EntityId"
+        description: Owner-scoped participant or payment (as named by path) ID.
+  "/collections":
+    post:
+      tags:
+      - Collections
+      operationId: createCollection
+      summary: Create a draft from current group roster or explicitly selected unique
+        members
+      description: Create a draft from current group roster or explicitly selected
+        unique members. Omitted participantIds captures current roster under group
+        lock; empty explicit selection allowed. Repeat collection uses the same operation.
+        Selection bounded to 500.
+      security:
+      - SessionCookie: []
+        CsrfHeader: []
+      x-prd-requirements:
+      - FR-011
+      - FR-012
+      - FR-057
+      responses:
+        '201':
+          description: Created
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+            Location:
+              description: "/api/v1/collections/{c}"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Collection"
+              example:
+                id: '42'
+                groupId: '21'
+                title: December tuition fees
+                amountPaise: '100000'
+                dueDate: '2026-12-15'
+                currency: INR
+                status: DRAFT
+                draftVersion: '0'
+                createdAt: '2026-12-20T08:30:00Z'
+                updatedAt: '2026-12-20T08:30:00Z'
+                activatedAt: 
+                selectedParticipantCount: 3
+                projectedExpectedPaise: '300000'
+                totals: 
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401AuthenticationRequired"
+        '403':
+          "$ref": "#/components/responses/Error403CsrfInvalidForbidden"
+        '404':
+          "$ref": "#/components/responses/Error404ResourceNotFound"
+        '413':
+          "$ref": "#/components/responses/Error413RequestTooLarge"
+        '415':
+          "$ref": "#/components/responses/Error415UnsupportedMediaType"
+        '422':
+          "$ref": "#/components/responses/Error422ValidationFailedInvalidParticipantSelection"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailureCommandOutcomeUnknown"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/CollectionCreate"
+            example:
+              groupId: '21'
+              title: December tuition fees
+              amountPaise: '100000'
+              dueDate: '2026-12-15'
+              participantIds:
+              - '51'
+              - '52'
+              - '53'
+    get:
+      tags:
+      - Collections
+      operationId: listCollections
+      summary: List owned collections and coherent activated totals for dashboard,
+        sorted createdAt descending then ID descending
+      description: List owned collections and coherent activated totals for dashboard,
+        sorted createdAt descending then ID descending.
+      security:
+      - SessionCookie: []
+      x-prd-requirements:
+      - FR-035
+      - FR-036
+      - FR-037
+      - FR-038
+      - FR-040
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CollectionPage"
+              example:
+                items:
+                - id: '42'
+                  groupId: '21'
+                  title: December tuition fees
+                  amountPaise: '100000'
+                  dueDate: '2026-12-15'
+                  currency: INR
+                  status: ACTIVATED
+                  draftVersion: '2'
+                  createdAt: '2026-12-20T08:30:00Z'
+                  updatedAt: '2026-12-20T08:30:00Z'
+                  activatedAt: '2026-12-20T08:30:00Z'
+                  selectedParticipantCount: 3
+                  projectedExpectedPaise: 
+                  totals:
+                    expectedPaise: '300000'
+                    collectedPaise: '100000'
+                    outstandingPaise: '200000'
+                    overduePaise: '200000'
+                    cancelledPaise: '0'
+                    completionPercentDisplay: '33.33'
+                page: 0
+                size: 25
+                totalItems: '1'
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401AuthenticationRequired"
+        '403':
+          "$ref": "#/components/responses/Error403Forbidden"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailure"
+      parameters:
+      - "$ref": "#/components/parameters/Page"
+      - "$ref": "#/components/parameters/Size"
+      - name: status
+        in: query
+        required: false
+        schema:
+          "$ref": "#/components/schemas/CollectionStatus"
+  "/collections/{c}/draft":
+    put:
+      tags:
+      - Collections
+      operationId: editDraft
+      summary: Replace editable terms and selection, checking expected draftVersion
+        under group/cycle locks; group remains fixed
+      description: Replace editable terms and selection, checking expected draftVersion
+        under group/cycle locks; group remains fixed. Increment version once per accepted
+        edit.
+      security:
+      - SessionCookie: []
+        CsrfHeader: []
+      x-prd-requirements:
+      - FR-057
+      - FR-014
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Collection"
+              example:
+                id: '42'
+                groupId: '21'
+                title: December tuition fees
+                amountPaise: '100000'
+                dueDate: '2026-12-15'
+                currency: INR
+                status: DRAFT
+                draftVersion: '2'
+                createdAt: '2026-12-20T08:30:00Z'
+                updatedAt: '2026-12-20T08:30:00Z'
+                activatedAt: 
+                selectedParticipantCount: 3
+                projectedExpectedPaise: '300000'
+                totals: 
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401AuthenticationRequired"
+        '403':
+          "$ref": "#/components/responses/Error403CsrfInvalidForbidden"
+        '404':
+          "$ref": "#/components/responses/Error404ResourceNotFound"
+        '409':
+          "$ref": "#/components/responses/Error409StaleDraftVersionCollectionActivated"
+        '413':
+          "$ref": "#/components/responses/Error413RequestTooLarge"
+        '415':
+          "$ref": "#/components/responses/Error415UnsupportedMediaType"
+        '422':
+          "$ref": "#/components/responses/Error422ValidationFailedInvalidParticipantSelection"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailureCommandOutcomeUnknown"
+      parameters:
+      - name: c
+        in: path
+        required: true
+        schema:
+          "$ref": "#/components/schemas/EntityId"
+        description: Owner-scoped collection ID.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/DraftUpdate"
+            example:
+              expectedDraftVersion: '1'
+              title: December tuition fees
+              amountPaise: '100000'
+              dueDate: '2026-12-15'
+              participantIds:
+              - '51'
+              - '52'
+              - '53'
+  "/collections/{c}/preview":
+    get:
+      tags:
+      - Collections
+      operationId: previewCollection
+      summary: Review exactly the saved selection, current membership eligibility,
+        terms, count, version and projected total
+      description: Review exactly the saved selection, current membership eligibility,
+        terms, count, version and projected total. Removed selections remain visible;
+        canActivate false and validationIssues identify invalidity.
+      security:
+      - SessionCookie: []
+      x-prd-requirements:
+      - FR-015
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Preview"
+              example:
+                collectionId: '42'
+                draftVersion: '2'
+                title: December tuition fees
+                amountPaise: '100000'
+                dueDate: '2026-12-15'
+                currency: INR
+                participants:
+                - id: '51'
+                  name: Arjun Rao
+                  currentGroupMember: true
+                - id: '52'
+                  name: Meera Shah
+                  currentGroupMember: true
+                - id: '53'
+                  name: Kabir Jain
+                  currentGroupMember: true
+                participantCount: 3
+                projectedExpectedPaise: '300000'
+                canActivate: true
+                validationIssues: []
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401AuthenticationRequired"
+        '403':
+          "$ref": "#/components/responses/Error403Forbidden"
+        '404':
+          "$ref": "#/components/responses/Error404ResourceNotFound"
+        '409':
+          "$ref": "#/components/responses/Error409CollectionActivated"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailure"
+      parameters:
+      - name: c
+        in: path
+        required: true
+        schema:
+          "$ref": "#/components/schemas/EntityId"
+        description: Owner-scoped collection ID.
+  "/collections/{c}/activate":
+    post:
+      tags:
+      - Collections
+      operationId: activateCollection
+      summary: Atomically activate reviewed version under approved locks, issuing
+        one obligation and link per selected member
+      description: Atomically activate reviewed version under approved locks, issuing
+        one obligation and link per selected member. Already activated returns original
+        issuance even if roster/version changed later.
+      security:
+      - SessionCookie: []
+        CsrfHeader: []
+      x-prd-requirements:
+      - FR-013
+      - FR-014
+      - FR-015
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ActivationResult"
+              examples:
+                activated:
+                  value:
+                    collectionId: '42'
+                    status: ACTIVATED
+                    draftVersion: '2'
+                    issuedObligationCount: 3
+                    activatedAt: '2026-12-20T08:30:00Z'
+                    replayed: false
+                replayed:
+                  value:
+                    collectionId: '42'
+                    status: ACTIVATED
+                    draftVersion: '2'
+                    issuedObligationCount: 3
+                    activatedAt: '2026-12-20T08:30:00Z'
+                    replayed: true
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401AuthenticationRequired"
+        '403':
+          "$ref": "#/components/responses/Error403CsrfInvalidForbidden"
+        '404':
+          "$ref": "#/components/responses/Error404ResourceNotFound"
+        '409':
+          "$ref": "#/components/responses/Error409StaleDraftVersionRosterChanged"
+        '413':
+          "$ref": "#/components/responses/Error413RequestTooLarge"
+        '415':
+          "$ref": "#/components/responses/Error415UnsupportedMediaType"
+        '422':
+          "$ref": "#/components/responses/Error422ValidationFailedEmptyParticipantSelection"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailureCommandOutcomeUnknown"
+      parameters:
+      - name: c
+        in: path
+        required: true
+        schema:
+          "$ref": "#/components/schemas/EntityId"
+        description: Owner-scoped collection ID.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ActivationRequest"
+            example:
+              reviewedDraftVersion: '2'
+  "/collections/{c}":
+    get:
+      tags:
+      - Collections
+      operationId: getCollection
+      summary: Retrieve collection terms, status and draft projection or coherent
+        activated totals
+      description: Retrieve collection terms, status and draft projection or coherent
+        activated totals.
+      security:
+      - SessionCookie: []
+      x-prd-requirements:
+      - FR-035
+      - FR-036
+      - FR-038
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Collection"
+              example:
+                id: '42'
+                groupId: '21'
+                title: December tuition fees
+                amountPaise: '100000'
+                dueDate: '2026-12-15'
+                currency: INR
+                status: ACTIVATED
+                draftVersion: '2'
+                createdAt: '2026-12-20T08:30:00Z'
+                updatedAt: '2026-12-20T08:30:00Z'
+                activatedAt: '2026-12-20T08:30:00Z'
+                selectedParticipantCount: 3
+                projectedExpectedPaise: 
+                totals:
+                  expectedPaise: '300000'
+                  collectedPaise: '100000'
+                  outstandingPaise: '200000'
+                  overduePaise: '200000'
+                  cancelledPaise: '0'
+                  completionPercentDisplay: '33.33'
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401AuthenticationRequired"
+        '403':
+          "$ref": "#/components/responses/Error403Forbidden"
+        '404':
+          "$ref": "#/components/responses/Error404ResourceNotFound"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailure"
+      parameters:
+      - name: c
+        in: path
+        required: true
+        schema:
+          "$ref": "#/components/schemas/EntityId"
+        description: Owner-scoped collection ID.
+  "/collections/{c}/obligations":
+    get:
+      tags:
+      - Obligations and payments
+      operationId: listObligations
+      summary: List obligations for owned activated cycle, ordered by ID ascending
+      description: List obligations for owned activated cycle, ordered by ID ascending.
+        OUTSTANDING excludes OVERDUE.
+      security:
+      - SessionCookie: []
+      x-prd-requirements:
+      - FR-035
+      - FR-036
+      - FR-037
+      - FR-038
+      - FR-039
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ObligationPage"
+              example:
+                items:
+                - id: '501'
+                  collectionId: '42'
+                  participantId: '51'
+                  participantNameAtIssue: Arjun Rao
+                  amountPaise: '100000'
+                  currency: INR
+                  dueDate: '2026-12-15'
+                  status: OVERDUE
+                  issuedAt: '2026-12-20T08:30:00Z'
+                  cancellation: 
+                page: 0
+                size: 25
+                totalItems: '1'
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401AuthenticationRequired"
+        '403':
+          "$ref": "#/components/responses/Error403Forbidden"
+        '404':
+          "$ref": "#/components/responses/Error404ResourceNotFound"
+        '409':
+          "$ref": "#/components/responses/Error409CollectionNotActivated"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailure"
+      parameters:
+      - name: c
+        in: path
+        required: true
+        schema:
+          "$ref": "#/components/schemas/EntityId"
+        description: Owner-scoped collection ID.
+      - "$ref": "#/components/parameters/Page"
+      - "$ref": "#/components/parameters/Size"
+      - name: status
+        in: query
+        required: false
+        schema:
+          "$ref": "#/components/schemas/ObligationStatus"
+  "/obligations/{o}":
+    get:
+      tags:
+      - Obligations and payments
+      operationId: getObligation
+      summary: Retrieve owned obligation with current active payment and latest attempt,
+        resolving expired pending attempt using normal protocol
+      description: Retrieve owned obligation with current active payment and latest
+        attempt, resolving expired pending attempt using normal protocol.
+      security:
+      - SessionCookie: []
+      x-prd-requirements:
+      - FR-035
+      - FR-038
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ObligationDetail"
+              example:
+                id: '501'
+                collectionId: '42'
+                participantId: '51'
+                participantNameAtIssue: Arjun Rao
+                amountPaise: '100000'
+                currency: INR
+                dueDate: '2026-12-15'
+                status: OVERDUE
+                issuedAt: '2026-12-20T08:30:00Z'
+                cancellation: 
+                activePayment: 
+                latestAttempt: 
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401AuthenticationRequired"
+        '403':
+          "$ref": "#/components/responses/Error403Forbidden"
+        '404':
+          "$ref": "#/components/responses/Error404ResourceNotFound"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailure"
+      parameters:
+      - name: o
+        in: path
+        required: true
+        schema:
+          "$ref": "#/components/schemas/EntityId"
+        description: Owner-scoped obligation ID.
+  "/obligations/{o}/cancel":
+    post:
+      tags:
+      - Obligations and payments
+      operationId: cancelObligation
+      summary: Irreversibly cancel an unpaid obligation, retaining actor, time and
+        reason
+      description: Irreversibly cancel an unpaid obligation, retaining actor, time
+        and reason. Pending attempt remains subject to its original processing and
+        deadline.
+      security:
+      - SessionCookie: []
+        CsrfHeader: []
+      x-prd-requirements:
+      - FR-058
+      - FR-044
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Obligation"
+              example:
+                id: '601'
+                collectionId: '43'
+                participantId: '52'
+                participantNameAtIssue: Meera Shah
+                amountPaise: '100000'
+                currency: INR
+                dueDate: '2026-12-15'
+                status: CANCELLED
+                issuedAt: '2026-12-20T08:30:00Z'
+                cancellation:
+                  cancelledAt: '2026-12-20T08:35:00Z'
+                  cancelledBy: '101'
+                  reason: Participant withdrew.
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401AuthenticationRequired"
+        '403':
+          "$ref": "#/components/responses/Error403CsrfInvalidForbidden"
+        '404':
+          "$ref": "#/components/responses/Error404ResourceNotFound"
+        '409':
+          "$ref": "#/components/responses/Error409AlreadyPaidObligationCancelled"
+        '413':
+          "$ref": "#/components/responses/Error413RequestTooLarge"
+        '415':
+          "$ref": "#/components/responses/Error415UnsupportedMediaType"
+        '422':
+          "$ref": "#/components/responses/Error422ValidationFailed"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailureCommandOutcomeUnknown"
+      parameters:
+      - name: o
+        in: path
+        required: true
+        schema:
+          "$ref": "#/components/schemas/EntityId"
+        description: Owner-scoped obligation ID.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ReasonRequest"
+            example:
+              reason: Participant withdrew.
+  "/collections/{c}/reconciliation":
+    get:
+      tags:
+      - Obligations and payments
+      operationId: getReconciliation
+      summary: Return activated owned cycle reconciliation in coherent snapshot with
+        one IST business date
+      description: Return activated owned cycle reconciliation in coherent snapshot
+        with one IST business date. Zero expected yields null completion percent.
+      security:
+      - SessionCookie: []
+      x-prd-requirements:
+      - FR-036
+      - FR-037
+      - FR-038
+      - FR-040
+      - FR-048
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Reconciliation"
+              example:
+                collectionId: '42'
+                asOf: '2026-12-20T08:41:00Z'
+                businessDate: '2026-12-20'
+                currency: INR
+                totals:
+                  expectedPaise: '300000'
+                  collectedPaise: '100000'
+                  outstandingPaise: '200000'
+                  overduePaise: '200000'
+                  cancelledPaise: '0'
+                  completionPercentDisplay: '33.33'
+                obligationCounts:
+                  paid: 1
+                  outstanding: 0
+                  overdue: 2
+                  cancelled: 0
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401AuthenticationRequired"
+        '403':
+          "$ref": "#/components/responses/Error403Forbidden"
+        '404':
+          "$ref": "#/components/responses/Error404ResourceNotFound"
+        '409':
+          "$ref": "#/components/responses/Error409CollectionNotActivated"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailure"
+      parameters:
+      - name: c
+        in: path
+        required: true
+        schema:
+          "$ref": "#/components/schemas/EntityId"
+        description: Owner-scoped collection ID.
+  "/obligations/{o}/manual-payments":
+    post:
+      tags:
+      - Obligations and payments
+      operationId: confirmManualPayment
+      summary: Confirm external full receipt
+      description: Confirm external full receipt. Match durable collector-scoped UUID
+        and original canonical details before eligibility rejection. Matching replay
+        returns original payment including current reversal state; changed details
+        conflict.
+      security:
+      - SessionCookie: []
+        CsrfHeader: []
+      x-prd-requirements:
+      - FR-029
+      - FR-030
+      - FR-031
+      - FR-032
+      - FR-033
+      - FR-044
+      - FR-045
+      - FR-046
+      - FR-047
+      responses:
+        '201':
+          description: Created
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+            Location:
+              description: "/api/v1/obligations/{o}/payments/{p}"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ManualPaymentResult"
+              examples:
+                upi:
+                  value:
+                    id: '801'
+                    obligationId: '501'
+                    channel: MANUAL_UPI
+                    amountPaise: '100000'
+                    currency: INR
+                    attemptId: 
+                    simulatedReference: 
+                    manualRequestId: aeeb1099-3947-4d13-a536-6d706a0676ee
+                    paymentDate: '2026-12-19'
+                    externalUpiReference: ABC123
+                    recordedBy: '101'
+                    recordedAt: '2026-12-20T08:40:00Z'
+                    status: ACTIVE
+                    reversal: 
+                    replayed: false
+                cash:
+                  value:
+                    id: '803'
+                    obligationId: '601'
+                    channel: MANUAL_CASH
+                    amountPaise: '100000'
+                    currency: INR
+                    attemptId: 
+                    simulatedReference: 
+                    manualRequestId: b410f0b3-2a13-42ce-9c4c-08807715d292
+                    paymentDate: '2026-12-19'
+                    externalUpiReference: 
+                    recordedBy: '101'
+                    recordedAt: '2026-12-20T08:40:00Z'
+                    status: ACTIVE
+                    reversal: 
+                    replayed: false
+        '200':
+          description: Successful response
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ManualPaymentResult"
+              examples:
+                activeReplay:
+                  value:
+                    id: '801'
+                    obligationId: '501'
+                    channel: MANUAL_UPI
+                    amountPaise: '100000'
+                    currency: INR
+                    attemptId: 
+                    simulatedReference: 
+                    manualRequestId: aeeb1099-3947-4d13-a536-6d706a0676ee
+                    paymentDate: '2026-12-19'
+                    externalUpiReference: ABC123
+                    recordedBy: '101'
+                    recordedAt: '2026-12-20T08:40:00Z'
+                    status: ACTIVE
+                    reversal: 
+                    replayed: true
+                reversedReplay:
+                  value:
+                    id: '801'
+                    obligationId: '501'
+                    channel: MANUAL_UPI
+                    amountPaise: '100000'
+                    currency: INR
+                    attemptId: 
+                    simulatedReference: 
+                    manualRequestId: aeeb1099-3947-4d13-a536-6d706a0676ee
+                    paymentDate: '2026-12-19'
+                    externalUpiReference: ABC123
+                    recordedBy: '101'
+                    recordedAt: '2026-12-20T08:40:00Z'
+                    status: REVERSED
+                    reversal:
+                      reversedBy: '101'
+                      reversedAt: '2026-12-20T08:45:00Z'
+                      reason: Payment attributed to the incorrect participant.
+                    replayed: true
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401AuthenticationRequired"
+        '403':
+          "$ref": "#/components/responses/Error403CsrfInvalidForbidden"
+        '404':
+          "$ref": "#/components/responses/Error404ResourceNotFound"
+        '409':
+          "$ref": "#/components/responses/Error409AlreadyPaidObligationCancelledDuplicateUpiReferenceManualRequestConflict"
+        '413':
+          "$ref": "#/components/responses/Error413RequestTooLarge"
+        '415':
+          "$ref": "#/components/responses/Error415UnsupportedMediaType"
+        '422':
+          "$ref": "#/components/responses/Error422ValidationFailedFullAmountRequiredInvalidPaymentFields"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailureCommandOutcomeUnknown"
+      parameters:
+      - name: o
+        in: path
+        required: true
+        schema:
+          "$ref": "#/components/schemas/EntityId"
+        description: Owner-scoped obligation ID.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ManualPaymentRequest"
+            examples:
+              upi:
+                value:
+                  manualRequestId: aeeb1099-3947-4d13-a536-6d706a0676ee
+                  channel: MANUAL_UPI
+                  amountPaise: '100000'
+                  paymentDate: '2026-12-19'
+                  externalUpiReference: " ABC123 "
+              cash:
+                value:
+                  manualRequestId: b410f0b3-2a13-42ce-9c4c-08807715d292
+                  channel: MANUAL_CASH
+                  amountPaise: '100000'
+                  paymentDate: '2026-12-19'
+                  externalUpiReference: 
+  "/obligations/{o}/payments/{p}/reverse":
+    post:
+      tags:
+      - Obligations and payments
+      operationId: reverseManualPayment
+      summary: Reverse one active owned manual payment
+      description: Reverse one active owned manual payment. Preserve original facts,
+        release active reference and update derived eligibility.
+      security:
+      - SessionCookie: []
+        CsrfHeader: []
+      x-prd-requirements:
+      - FR-046
+      - FR-047
+      - FR-048
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Payment"
+              example:
+                id: '801'
+                obligationId: '501'
+                channel: MANUAL_UPI
+                amountPaise: '100000'
+                currency: INR
+                attemptId: 
+                simulatedReference: 
+                manualRequestId: aeeb1099-3947-4d13-a536-6d706a0676ee
+                paymentDate: '2026-12-19'
+                externalUpiReference: ABC123
+                recordedBy: '101'
+                recordedAt: '2026-12-20T08:40:00Z'
+                status: REVERSED
+                reversal:
+                  reversedBy: '101'
+                  reversedAt: '2026-12-20T08:45:00Z'
+                  reason: Payment attributed to the incorrect participant.
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401AuthenticationRequired"
+        '403':
+          "$ref": "#/components/responses/Error403CsrfInvalidForbidden"
+        '404':
+          "$ref": "#/components/responses/Error404ResourceNotFound"
+        '409':
+          "$ref": "#/components/responses/Error409PaymentAlreadyReversedPaymentNotReversible"
+        '413':
+          "$ref": "#/components/responses/Error413RequestTooLarge"
+        '415':
+          "$ref": "#/components/responses/Error415UnsupportedMediaType"
+        '422':
+          "$ref": "#/components/responses/Error422ValidationFailed"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailureCommandOutcomeUnknown"
+      parameters:
+      - name: o
+        in: path
+        required: true
+        schema:
+          "$ref": "#/components/schemas/EntityId"
+        description: Owner-scoped obligation ID.
+      - name: p
+        in: path
+        required: true
+        schema:
+          "$ref": "#/components/schemas/EntityId"
+        description: Owner-scoped participant or payment (as named by path) ID.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ReasonRequest"
+            example:
+              reason: Payment attributed to the incorrect participant.
+  "/obligations/{o}/payments":
+    get:
+      tags:
+      - Obligations and payments
+      operationId: listPayments
+      summary: List accepted records including reversals for owned obligation, ordered
+        recordedAt descending then ID descending
+      description: List accepted records including reversals for owned obligation,
+        ordered recordedAt descending then ID descending.
+      security:
+      - SessionCookie: []
+      x-prd-requirements:
+      - FR-028
+      - FR-033
+      - FR-038
+      - FR-047
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/PaymentPage"
+              examples:
+                reversedManual:
+                  value:
+                    items:
+                    - id: '801'
+                      obligationId: '501'
+                      channel: MANUAL_UPI
+                      amountPaise: '100000'
+                      currency: INR
+                      attemptId: 
+                      simulatedReference: 
+                      manualRequestId: aeeb1099-3947-4d13-a536-6d706a0676ee
+                      paymentDate: '2026-12-19'
+                      externalUpiReference: ABC123
+                      recordedBy: '101'
+                      recordedAt: '2026-12-20T08:40:00Z'
+                      status: REVERSED
+                      reversal:
+                        reversedBy: '101'
+                        reversedAt: '2026-12-20T08:45:00Z'
+                        reason: Payment attributed to the incorrect participant.
+                    page: 0
+                    size: 25
+                    totalItems: '1'
+                afterSuccessfulRetry:
+                  value:
+                    items:
+                    - id: '802'
+                      obligationId: '501'
+                      channel: SIMULATED
+                      amountPaise: '100000'
+                      currency: INR
+                      attemptId: '902'
+                      simulatedReference: 2a29b867-e780-479c-9be6-7c7ec45142dc
+                      manualRequestId: 
+                      paymentDate: 
+                      externalUpiReference: 
+                      recordedBy: 
+                      recordedAt: '2026-12-20T09:11:03Z'
+                      status: ACTIVE
+                      reversal: 
+                    - id: '801'
+                      obligationId: '501'
+                      channel: MANUAL_UPI
+                      amountPaise: '100000'
+                      currency: INR
+                      attemptId: 
+                      simulatedReference: 
+                      manualRequestId: aeeb1099-3947-4d13-a536-6d706a0676ee
+                      paymentDate: '2026-12-19'
+                      externalUpiReference: ABC123
+                      recordedBy: '101'
+                      recordedAt: '2026-12-20T08:40:00Z'
+                      status: REVERSED
+                      reversal:
+                        reversedBy: '101'
+                        reversedAt: '2026-12-20T08:45:00Z'
+                        reason: Payment attributed to the incorrect participant.
+                    page: 0
+                    size: 25
+                    totalItems: '2'
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401AuthenticationRequired"
+        '403':
+          "$ref": "#/components/responses/Error403Forbidden"
+        '404':
+          "$ref": "#/components/responses/Error404ResourceNotFound"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailure"
+      parameters:
+      - name: o
+        in: path
+        required: true
+        schema:
+          "$ref": "#/components/schemas/EntityId"
+        description: Owner-scoped obligation ID.
+      - "$ref": "#/components/parameters/Page"
+      - "$ref": "#/components/parameters/Size"
+  "/obligations/{o}/payments/{p}":
+    get:
+      tags:
+      - Obligations and payments
+      operationId: getPayment
+      summary: Retrieve payment scoped to authenticated owner and exact obligation
+      description: Retrieve payment scoped to authenticated owner and exact obligation.
+      security:
+      - SessionCookie: []
+      x-prd-requirements:
+      - FR-028
+      - FR-038
+      - FR-047
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Payment"
+              examples:
+                reversedManual:
+                  value:
+                    id: '801'
+                    obligationId: '501'
+                    channel: MANUAL_UPI
+                    amountPaise: '100000'
+                    currency: INR
+                    attemptId: 
+                    simulatedReference: 
+                    manualRequestId: aeeb1099-3947-4d13-a536-6d706a0676ee
+                    paymentDate: '2026-12-19'
+                    externalUpiReference: ABC123
+                    recordedBy: '101'
+                    recordedAt: '2026-12-20T08:40:00Z'
+                    status: REVERSED
+                    reversal:
+                      reversedBy: '101'
+                      reversedAt: '2026-12-20T08:45:00Z'
+                      reason: Payment attributed to the incorrect participant.
+                simulated:
+                  value:
+                    id: '802'
+                    obligationId: '501'
+                    channel: SIMULATED
+                    amountPaise: '100000'
+                    currency: INR
+                    attemptId: '902'
+                    simulatedReference: 2a29b867-e780-479c-9be6-7c7ec45142dc
+                    manualRequestId: 
+                    paymentDate: 
+                    externalUpiReference: 
+                    recordedBy: 
+                    recordedAt: '2026-12-20T09:11:03Z'
+                    status: ACTIVE
+                    reversal: 
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401AuthenticationRequired"
+        '403':
+          "$ref": "#/components/responses/Error403Forbidden"
+        '404':
+          "$ref": "#/components/responses/Error404ResourceNotFound"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailure"
+      parameters:
+      - name: o
+        in: path
+        required: true
+        schema:
+          "$ref": "#/components/schemas/EntityId"
+        description: Owner-scoped obligation ID.
+      - name: p
+        in: path
+        required: true
+        schema:
+          "$ref": "#/components/schemas/EntityId"
+        description: Owner-scoped participant or payment (as named by path) ID.
+  "/obligations/{o}/attempts":
+    get:
+      tags:
+      - Obligations and payments
+      operationId: listAttempts
+      summary: List original attempts ordered attemptNumber descending
+      description: List original attempts ordered attemptNumber descending. Resolve
+        expired pending attempt under normal protocol before reading.
+      security:
+      - SessionCookie: []
+      x-prd-requirements:
+      - FR-038
+      - FR-060
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/AttemptPage"
+              example:
+                items:
+                - id: '901'
+                  obligationId: '501'
+                  attemptNumber: 1
+                  status: FAILED
+                  initiatedAt: '2026-12-20T09:10:00Z'
+                  deadlineAt: '2026-12-20T09:15:00Z'
+                  resolvedAt: '2026-12-20T09:10:03Z'
+                  failureReason: SIMULATED_FAILURE
+                  acceptedPaymentId: 
+                page: 0
+                size: 25
+                totalItems: '1'
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401AuthenticationRequired"
+        '403':
+          "$ref": "#/components/responses/Error403Forbidden"
+        '404':
+          "$ref": "#/components/responses/Error404ResourceNotFound"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailure"
+      parameters:
+      - name: o
+        in: path
+        required: true
+        schema:
+          "$ref": "#/components/schemas/EntityId"
+        description: Owner-scoped obligation ID.
+      - "$ref": "#/components/parameters/Page"
+      - "$ref": "#/components/parameters/Size"
+  "/obligations/{o}/attempts/{a}/deliveries":
+    get:
+      tags:
+      - Obligations and payments
+      operationId: listDeliveries
+      summary: List committed result occurrences for an exact scoped attempt, ordered
+        processedAt descending then ID descending
+      description: List committed result occurrences for an exact scoped attempt,
+        ordered processedAt descending then ID descending. Read-only business audit;
+        no result submission interface.
+      security:
+      - SessionCookie: []
+      x-prd-requirements:
+      - FR-043
+      - FR-059
+      - FR-060
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ResultDeliveryPage"
+              example:
+                items:
+                - id: '1001'
+                  attemptId: '901'
+                  resultId: d54c02bd-d4e8-4f40-b93c-3e15600338ba
+                  receivedOutcome: FAILURE
+                  classification: FIRST
+                  disposition: ACCEPTED_FAILURE
+                  reasonCode: 
+                  receivedAt: '2026-12-20T09:10:03Z'
+                  processedAt: '2026-12-20T09:10:03Z'
+                page: 0
+                size: 25
+                totalItems: '1'
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401AuthenticationRequired"
+        '403':
+          "$ref": "#/components/responses/Error403Forbidden"
+        '404':
+          "$ref": "#/components/responses/Error404ResourceNotFound"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailure"
+      parameters:
+      - name: o
+        in: path
+        required: true
+        schema:
+          "$ref": "#/components/schemas/EntityId"
+        description: Owner-scoped obligation ID.
+      - name: a
+        in: path
+        required: true
+        schema:
+          "$ref": "#/components/schemas/EntityId"
+        description: Owner-scoped attempt ID.
+      - "$ref": "#/components/parameters/Page"
+      - "$ref": "#/components/parameters/Size"
+  "/obligations/{o}/payment-link":
+    get:
+      tags:
+      - Payment links and reminders
+      operationId: getPaymentLink
+      summary: Retrieve latest owned link
+      description: Retrieve latest owned link. Valid link shareUrl recovered only
+        after scoped serialized validity check; revoked link URL null.
+      security:
+      - SessionCookie: []
+      x-prd-requirements:
+      - FR-018
+      - FR-019
+      - FR-020
+      - FR-021
+      - FR-022
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Link"
+              example:
+                id: '702'
+                obligationId: '501'
+                status: VALID
+                previousLinkId: '701'
+                issuedAt: '2026-12-20T09:00:00Z'
+                revokedAt: 
+                shareUrl: https://anvaya.example/pay#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401AuthenticationRequired"
+        '403':
+          "$ref": "#/components/responses/Error403Forbidden"
+        '404':
+          "$ref": "#/components/responses/Error404ResourceNotFound"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailureLinkCredentialUnavailable"
+      parameters:
+      - name: o
+        in: path
+        required: true
+        schema:
+          "$ref": "#/components/schemas/EntityId"
+        description: Owner-scoped obligation ID.
+  "/obligations/{o}/payment-links/{l}/revoke":
+    post:
+      tags:
+      - Payment links and reminders
+      operationId: revokePaymentLink
+      summary: Revoke exact owned link under obligation/link locks and clear recoverable
+        material
+      description: Revoke exact owned link under obligation/link locks and clear recoverable
+        material. Repeating revocation returns original revoked metadata. No body.
+      security:
+      - SessionCookie: []
+        CsrfHeader: []
+      x-prd-requirements:
+      - FR-020
+      - FR-022
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Link"
+              example:
+                id: '702'
+                obligationId: '501'
+                status: REVOKED
+                previousLinkId: '701'
+                issuedAt: '2026-12-20T09:00:00Z'
+                revokedAt: '2026-12-20T09:20:00Z'
+                shareUrl: 
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401AuthenticationRequired"
+        '403':
+          "$ref": "#/components/responses/Error403CsrfInvalidForbidden"
+        '404':
+          "$ref": "#/components/responses/Error404ResourceNotFound"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailureCommandOutcomeUnknown"
+      parameters:
+      - name: o
+        in: path
+        required: true
+        schema:
+          "$ref": "#/components/schemas/EntityId"
+        description: Owner-scoped obligation ID.
+      - name: l
+        in: path
+        required: true
+        schema:
+          "$ref": "#/components/schemas/EntityId"
+        description: Owner-scoped exact link ID.
+  "/obligations/{o}/payment-links/{l}/regenerate":
+    post:
+      tags:
+      - Payment links and reminders
+      operationId: regeneratePaymentLink
+      summary: Regenerate only for unpaid uncancelled obligation and expected latest
+        link, even if predecessor separately revoked
+      description: Regenerate only for unpaid uncancelled obligation and expected
+        latest link, even if predecessor separately revoked. Stale predecessor conflicts.
+        No body.
+      security:
+      - SessionCookie: []
+        CsrfHeader: []
+      x-prd-requirements:
+      - FR-022
+      responses:
+        '201':
+          description: Created
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Link"
+              example:
+                id: '702'
+                obligationId: '501'
+                status: VALID
+                previousLinkId: '701'
+                issuedAt: '2026-12-20T09:00:00Z'
+                revokedAt: 
+                shareUrl: https://anvaya.example/pay#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401AuthenticationRequired"
+        '403':
+          "$ref": "#/components/responses/Error403CsrfInvalidForbidden"
+        '404':
+          "$ref": "#/components/responses/Error404ResourceNotFound"
+        '409':
+          "$ref": "#/components/responses/Error409StalePaymentLinkAlreadyPaidObligationCancelled"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailureCommandOutcomeUnknownLinkCredentialUnavailable"
+      parameters:
+      - name: o
+        in: path
+        required: true
+        schema:
+          "$ref": "#/components/schemas/EntityId"
+        description: Owner-scoped obligation ID.
+      - name: l
+        in: path
+        required: true
+        schema:
+          "$ref": "#/components/schemas/EntityId"
+        description: Owner-scoped exact link ID.
+  "/obligations/{o}/reminder/prepare":
+    post:
+      tags:
+      - Payment links and reminders
+      operationId: prepareReminder
+      summary: Prepare reminder for eligible owned obligation using current exact
+        valid link
+      description: Prepare reminder for eligible owned obligation using current exact
+        valid link. No body. No persistent reminder history.
+      security:
+      - SessionCookie: []
+        CsrfHeader: []
+      x-prd-requirements:
+      - FR-050
+      - FR-051
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Reminder"
+              example:
+                obligationId: '501'
+                linkId: '702'
+                message: 'Reminder: December tuition fees of ₹1,000 were due on 15
+                  December 2026. Payment request: https://anvaya.example/pay#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+                validatedAt: '2026-12-20T09:05:00Z'
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401AuthenticationRequired"
+        '403':
+          "$ref": "#/components/responses/Error403CsrfInvalidForbidden"
+        '404':
+          "$ref": "#/components/responses/Error404ResourceNotFound"
+        '409':
+          "$ref": "#/components/responses/Error409ObligationNotPayablePaymentLinkNotValid"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailureCommandOutcomeUnknownLinkCredentialUnavailable"
+      parameters:
+      - name: o
+        in: path
+        required: true
+        schema:
+          "$ref": "#/components/schemas/EntityId"
+        description: Owner-scoped obligation ID.
+  "/obligations/{o}/reminder/authorize-copy":
+    post:
+      tags:
+      - Payment links and reminders
+      operationId: authorizeReminderCopy
+      summary: Check current eligibility and exact reviewed link under locks, then
+        return fresh text
+      description: Check current eligibility and exact reviewed link under locks,
+        then return fresh text. Authorization reflects server check time only.
+      security:
+      - SessionCookie: []
+        CsrfHeader: []
+      x-prd-requirements:
+      - FR-052
+      - FR-053
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Reminder"
+              example:
+                obligationId: '501'
+                linkId: '702'
+                message: 'Reminder: December tuition fees of ₹1,000 were due on 15
+                  December 2026. Payment request: https://anvaya.example/pay#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+                validatedAt: '2026-12-20T09:05:00Z'
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '401':
+          "$ref": "#/components/responses/Error401AuthenticationRequired"
+        '403':
+          "$ref": "#/components/responses/Error403CsrfInvalidForbidden"
+        '404':
+          "$ref": "#/components/responses/Error404ResourceNotFound"
+        '409':
+          "$ref": "#/components/responses/Error409ObligationNotPayablePaymentLinkNotValidStalePaymentLink"
+        '413':
+          "$ref": "#/components/responses/Error413RequestTooLarge"
+        '415':
+          "$ref": "#/components/responses/Error415UnsupportedMediaType"
+        '422':
+          "$ref": "#/components/responses/Error422ValidationFailed"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailureCommandOutcomeUnknownLinkCredentialUnavailable"
+      parameters:
+      - name: o
+        in: path
+        required: true
+        schema:
+          "$ref": "#/components/schemas/EntityId"
+        description: Owner-scoped obligation ID.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/AuthorizeCopy"
+            example:
+              reviewedLinkId: '702'
+  "/guest/payment-request":
+    get:
+      tags:
+      - Guest payer
+      operationId: getGuestPaymentRequest
+      summary: Open or poll the capability-scoped request
+      description: Open or poll the capability-scoped request. Resolve expired pending
+        attempt; return current obligation status and latest applicable attempt. Ignore
+        session cookies and create no collector session. Invalid credential returns
+        generic 404.
+      security:
+      - PaymentLink: []
+      x-prd-requirements:
+      - FR-018
+      - FR-019
+      - FR-020
+      - FR-021
+      - FR-025
+      - FR-027
+      responses:
+        '200':
+          description: Successful response
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/GuestPaymentRequest"
+              examples:
+                initial:
+                  value:
+                    collectorDisplayName: Ananya Sharma
+                    participantLabel: A. R.
+                    collectionTitle: December tuition fees
+                    amountPaise: '100000'
+                    currency: INR
+                    dueDate: '2026-12-15'
+                    obligationStatus: OVERDUE
+                    canStartNewAttempt: true
+                    latestAttempt: 
+                    pollAfterSeconds: 
+                failed:
+                  value:
+                    collectorDisplayName: Ananya Sharma
+                    participantLabel: A. R.
+                    collectionTitle: December tuition fees
+                    amountPaise: '100000'
+                    currency: INR
+                    dueDate: '2026-12-15'
+                    obligationStatus: OVERDUE
+                    canStartNewAttempt: true
+                    latestAttempt:
+                      attemptNumber: 1
+                      status: FAILED
+                      initiatedAt: '2026-12-20T09:10:00Z'
+                      deadlineAt: '2026-12-20T09:15:00Z'
+                      resolvedAt: '2026-12-20T09:10:03Z'
+                      failureReason: SIMULATED_FAILURE
+                    pollAfterSeconds: 
+                paidAfterRetry:
+                  value:
+                    collectorDisplayName: Ananya Sharma
+                    participantLabel: A. R.
+                    collectionTitle: December tuition fees
+                    amountPaise: '100000'
+                    currency: INR
+                    dueDate: '2026-12-15'
+                    obligationStatus: PAID
+                    canStartNewAttempt: false
+                    latestAttempt:
+                      attemptNumber: 2
+                      status: SUCCEEDED
+                      initiatedAt: '2026-12-20T09:11:00Z'
+                      deadlineAt: '2026-12-20T09:16:00Z'
+                      resolvedAt: '2026-12-20T09:11:03Z'
+                      failureReason: 
+                    pollAfterSeconds: 
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '403':
+          "$ref": "#/components/responses/Error403Forbidden"
+        '404':
+          "$ref": "#/components/responses/Error404InvalidPaymentLink"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailure"
+  "/guest/payment-request/attempts":
+    post:
+      tags:
+      - Guest payer
+      operationId: initiateGuestAttempt
+      summary: Initiate server-controlled simulated full payment, or return existing
+        unresolved eligible pending attempt
+      description: Initiate server-controlled simulated full payment, or return existing
+        unresolved eligible pending attempt. Resolve expiry first. Null expected number
+        only for initial attempt; latest failed number required for deliberate retry.
+        Paid/cancelled rejected. No payer-selected amount or result.
+      security:
+      - PaymentLink: []
+      x-prd-requirements:
+      - FR-024
+      - FR-025
+      - FR-026
+      - FR-027
+      - FR-059
+      responses:
+        '202':
+          description: Accepted for asynchronous processing
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/GuestInitiationResult"
+              examples:
+                initial:
+                  value:
+                    obligationStatus: OVERDUE
+                    canStartNewAttempt: false
+                    latestAttempt:
+                      attemptNumber: 1
+                      status: PENDING
+                      initiatedAt: '2026-12-20T09:10:00Z'
+                      deadlineAt: '2026-12-20T09:15:00Z'
+                      resolvedAt: 
+                      failureReason: 
+                    pollAfterSeconds: 3
+                retry:
+                  value:
+                    obligationStatus: OVERDUE
+                    canStartNewAttempt: false
+                    latestAttempt:
+                      attemptNumber: 2
+                      status: PENDING
+                      initiatedAt: '2026-12-20T09:11:00Z'
+                      deadlineAt: '2026-12-20T09:16:00Z'
+                      resolvedAt: 
+                      failureReason: 
+                    pollAfterSeconds: 3
+        '200':
+          description: Successful response
+          headers:
+            X-Request-ID:
+              "$ref": "#/components/headers/RequestId"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/GuestInitiationResult"
+              example:
+                obligationStatus: OVERDUE
+                canStartNewAttempt: false
+                latestAttempt:
+                  attemptNumber: 1
+                  status: PENDING
+                  initiatedAt: '2026-12-20T09:10:00Z'
+                  deadlineAt: '2026-12-20T09:15:00Z'
+                  resolvedAt: 
+                  failureReason: 
+                pollAfterSeconds: 3
+        '400':
+          "$ref": "#/components/responses/Error400MalformedRequest"
+        '403':
+          "$ref": "#/components/responses/Error403Forbidden"
+        '404':
+          "$ref": "#/components/responses/Error404InvalidPaymentLink"
+        '409':
+          "$ref": "#/components/responses/Error409AlreadyPaidObligationCancelledAttemptStateChanged"
+        '413':
+          "$ref": "#/components/responses/Error413RequestTooLarge"
+        '415':
+          "$ref": "#/components/responses/Error415UnsupportedMediaType"
+        '422':
+          "$ref": "#/components/responses/Error422ValidationFailed"
+        '429':
+          "$ref": "#/components/responses/Error429RateLimitExceeded"
+        '500':
+          "$ref": "#/components/responses/Error500InternalError"
+        '503':
+          "$ref": "#/components/responses/Error503TemporaryFailureCommandOutcomeUnknown"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/GuestInitiateRequest"
+            examples:
+              initial:
+                value:
+                  expectedLatestAttemptNumber: 
+              retry:
+                value:
+                  expectedLatestAttemptNumber: 1
+components:
+  securitySchemes:
+    SessionCookie:
+      type: apiKey
+      in: cookie
+      name: __Host-ANVAYA_SESSION
+      description: Deployed host-only HttpOnly Secure SameSite=Lax session cookie.
+        Collector operations require authenticated session; registration/sign-in use
+        anonymous CSRF bootstrap session. Local HTTP uses ANVAYA_SESSION without Secure,
+        as documented.
+    CsrfHeader:
+      type: apiKey
+      in: header
+      name: X-CSRF-TOKEN
+      description: Session-bound token from GET /auth/csrf. Required with SessionCookie
+        on registration, sign-in and every unsafe collector operation. Refresh after
+        authentication/logout.
+    PaymentLink:
+      type: apiKey
+      in: header
+      name: Authorization
+      description: Full header value PaymentLink <43-character Base64URL token>. Explicit
+        guest capability only; ignore collector cookies, no collector session creation.
+        No token in URL paths/query. No session CSRF for the exact guest operations.
+  parameters:
+    Page:
+      name: page
+      in: query
+      schema:
+        type: integer
+        minimum: 0
+        default: 0
+      description: Zero-based page.
+    Size:
+      name: size
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 25
+      description: Page size.
+  schemas:
+    EntityId:
+      type: string
+      pattern: "^[1-9][0-9]{0,18}$"
+      description: Canonical positive decimal BIGINT string, server enforces <= 9223372036854775807.
+      examples:
+      - '9007199254740993'
+    DraftVersion:
+      type: string
+      pattern: "^(0|[1-9][0-9]{0,18})$"
+      description: Nonnegative decimal BIGINT string, server enforces signed 64-bit
+        range.
+    PositivePaise:
+      type: string
+      pattern: "^[1-9][0-9]{0,18}$"
+      description: Positive INR integer paise, server enforces <= 9223372036854775807.
+      examples:
+      - '100000'
+    NonnegativeIntegerString:
+      type: string
+      pattern: "^(0|[1-9][0-9]*)$"
+      description: Exact nonnegative decimal integer string; aggregate paise and potentially
+        large counts.
+    IstDate:
+      type: string
+      format: date
+      pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+      description: Strict Gregorian YYYY-MM-DD, years 0001–9999, interpreted in Asia/Kolkata.
+    UtcInstant:
+      type: string
+      format: date-time
+      pattern: Z$
+      description: Absolute UTC instant, ISO 8601 with Z suffix.
+    Uuid:
+      type: string
+      format: uuid
+    CollectionStatus:
+      type: string
+      enum:
+      - DRAFT
+      - ACTIVATED
+    ObligationStatus:
+      type: string
+      enum:
+      - OUTSTANDING
+      - OVERDUE
+      - PAID
+      - CANCELLED
+    AttemptStatus:
+      type: string
+      enum:
+      - PENDING
+      - SUCCEEDED
+      - FAILED
+    AttemptFailureReason:
+      type: string
+      enum:
+      - SIMULATED_FAILURE
+      - TIMEOUT
+      - ALREADY_PAID
+      - OBLIGATION_CANCELLED
+    PaymentChannel:
+      type: string
+      enum:
+      - SIMULATED
+      - MANUAL_CASH
+      - MANUAL_UPI
+    CsrfBootstrap:
+      type: object
+      additionalProperties: false
+      properties:
+        token:
+          type: string
+          minLength: 1
+        headerName:
+          type: string
+          const: X-CSRF-TOKEN
+      required:
+      - token
+      - headerName
+    Account:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          "$ref": "#/components/schemas/EntityId"
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Nonblank after whitespace validation; Unicode text.
+        email:
+          type: string
+          minLength: 3
+          maxLength: 254
+          description: Supported ASCII dot-atom email and DNS domain (including ASCII
+            punycode); see security design. Canonical identity lowercased after surrounding
+            whitespace trim.
+      required:
+      - id
+      - displayName
+      - email
+    RegisterRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Nonblank after whitespace validation; Unicode text.
+        email:
+          type: string
+          minLength: 3
+          maxLength: 254
+          description: Supported ASCII dot-atom email and DNS domain (including ASCII
+            punycode); see security design. Canonical identity lowercased after surrounding
+            whitespace trim.
+        password:
+          type: string
+          writeOnly: true
+          description: Full password, consistently NFC normalized before validation/hashing.
+            Registration requires 15–128 Unicode code points and local blocklist check;
+            sign-in validates normalized input within supported maximum.
+      required:
+      - displayName
+      - email
+      - password
+    SignInRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          minLength: 3
+          maxLength: 254
+          description: Supported ASCII dot-atom email and DNS domain (including ASCII
+            punycode); see security design. Canonical identity lowercased after surrounding
+            whitespace trim.
+        password:
+          type: string
+          writeOnly: true
+          description: Full password, consistently NFC normalized before validation/hashing.
+            Registration requires 15–128 Unicode code points and local blocklist check;
+            sign-in validates normalized input within supported maximum.
+      required:
+      - email
+      - password
+    ParticipantCreate:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Nonblank after whitespace validation; Unicode text.
+        contactEmail:
+          anyOf:
+          - type: string
+            minLength: 3
+            maxLength: 254
+            description: Optional validated supported ASCII email contact.
+          - type: 'null'
+        contactPhone:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 32
+            description: Nonblank phone text.
+          - type: 'null'
+      required:
+      - name
+    ParticipantUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Nonblank after whitespace validation; Unicode text.
+        contactEmail:
+          anyOf:
+          - type: string
+            minLength: 3
+            maxLength: 254
+            description: Optional validated supported ASCII email contact.
+          - type: 'null'
+        contactPhone:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 32
+            description: Nonblank phone text.
+          - type: 'null'
+      required:
+      - name
+      - contactEmail
+      - contactPhone
+    Participant:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          "$ref": "#/components/schemas/EntityId"
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Nonblank after whitespace validation; Unicode text.
+        contactEmail:
+          anyOf:
+          - type: string
+            minLength: 3
+            maxLength: 254
+            description: Optional validated supported ASCII email contact; account
+              canonical identity rules apply to registration and sign-in.
+          - type: 'null'
+        contactPhone:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 32
+            description: Nonblank phone text.
+          - type: 'null'
+        createdAt:
+          "$ref": "#/components/schemas/UtcInstant"
+        updatedAt:
+          "$ref": "#/components/schemas/UtcInstant"
+      required:
+      - id
+      - name
+      - contactEmail
+      - contactPhone
+      - createdAt
+      - updatedAt
+    GroupCreate:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Nonblank after whitespace validation; Unicode text.
+      required:
+      - name
+    Group:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          "$ref": "#/components/schemas/EntityId"
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Nonblank after whitespace validation; Unicode text.
+        memberCount:
+          "$ref": "#/components/schemas/NonnegativeIntegerString"
+        createdAt:
+          "$ref": "#/components/schemas/UtcInstant"
+        updatedAt:
+          "$ref": "#/components/schemas/UtcInstant"
+      required:
+      - id
+      - name
+      - memberCount
+      - createdAt
+      - updatedAt
+    Membership:
+      type: object
+      additionalProperties: false
+      properties:
+        groupId:
+          "$ref": "#/components/schemas/EntityId"
+        participantId:
+          "$ref": "#/components/schemas/EntityId"
+        joinedAt:
+          "$ref": "#/components/schemas/UtcInstant"
+      required:
+      - groupId
+      - participantId
+      - joinedAt
+    CollectionCreate:
+      type: object
+      additionalProperties: false
+      properties:
+        groupId:
+          "$ref": "#/components/schemas/EntityId"
+        title:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Nonblank after whitespace validation; Unicode text.
+        amountPaise:
+          "$ref": "#/components/schemas/PositivePaise"
+        dueDate:
+          "$ref": "#/components/schemas/IstDate"
+        participantIds:
+          type: array
+          items:
+            "$ref": "#/components/schemas/EntityId"
+          maxItems: 500
+          uniqueItems: true
+      required:
+      - groupId
+      - title
+      - amountPaise
+      - dueDate
+    DraftUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        expectedDraftVersion:
+          "$ref": "#/components/schemas/DraftVersion"
+        title:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Nonblank after whitespace validation; Unicode text.
+        amountPaise:
+          "$ref": "#/components/schemas/PositivePaise"
+        dueDate:
+          "$ref": "#/components/schemas/IstDate"
+        participantIds:
+          type: array
+          items:
+            "$ref": "#/components/schemas/EntityId"
+          maxItems: 500
+          uniqueItems: true
+      required:
+      - expectedDraftVersion
+      - title
+      - amountPaise
+      - dueDate
+      - participantIds
+    ActivationRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        reviewedDraftVersion:
+          "$ref": "#/components/schemas/DraftVersion"
+      required:
+      - reviewedDraftVersion
+    Totals:
+      type: object
+      additionalProperties: false
+      properties:
+        expectedPaise:
+          "$ref": "#/components/schemas/NonnegativeIntegerString"
+        collectedPaise:
+          "$ref": "#/components/schemas/NonnegativeIntegerString"
+        outstandingPaise:
+          "$ref": "#/components/schemas/NonnegativeIntegerString"
+        overduePaise:
+          "$ref": "#/components/schemas/NonnegativeIntegerString"
+        cancelledPaise:
+          "$ref": "#/components/schemas/NonnegativeIntegerString"
+        completionPercentDisplay:
+          anyOf:
+          - type: string
+            pattern: "^(?:[0-9]|[1-9][0-9])\\.[0-9]{2}$|^100\\.00$"
+            description: Exact decimal calculation rounded to two decimal places for
+              display; null when expected is zero.
+          - type: 'null'
+      required:
+      - expectedPaise
+      - collectedPaise
+      - outstandingPaise
+      - overduePaise
+      - cancelledPaise
+      - completionPercentDisplay
+    Collection:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          "$ref": "#/components/schemas/EntityId"
+        groupId:
+          "$ref": "#/components/schemas/EntityId"
+        title:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Nonblank after whitespace validation; Unicode text.
+        amountPaise:
+          "$ref": "#/components/schemas/PositivePaise"
+        dueDate:
+          "$ref": "#/components/schemas/IstDate"
+        currency:
+          type: string
+          const: INR
+        status:
+          "$ref": "#/components/schemas/CollectionStatus"
+        draftVersion:
+          "$ref": "#/components/schemas/DraftVersion"
+        createdAt:
+          "$ref": "#/components/schemas/UtcInstant"
+        updatedAt:
+          "$ref": "#/components/schemas/UtcInstant"
+        activatedAt:
+          anyOf:
+          - "$ref": "#/components/schemas/UtcInstant"
+          - type: 'null'
+        selectedParticipantCount:
+          type: integer
+          minimum: 0
+          maximum: 500
+        projectedExpectedPaise:
+          anyOf:
+          - "$ref": "#/components/schemas/NonnegativeIntegerString"
+          - type: 'null'
+        totals:
+          anyOf:
+          - "$ref": "#/components/schemas/Totals"
+          - type: 'null'
+      required:
+      - id
+      - groupId
+      - title
+      - amountPaise
+      - dueDate
+      - currency
+      - status
+      - draftVersion
+      - createdAt
+      - updatedAt
+      - activatedAt
+      - selectedParticipantCount
+      - projectedExpectedPaise
+      - totals
+      description: 'Draft: activatedAt and totals null, projectedExpectedPaise present.
+        Activated: activatedAt and totals present, projectedExpectedPaise null.'
+      allOf:
+      - if:
+          properties:
+            status:
+              const: DRAFT
+          required:
+          - status
+        then:
+          properties:
+            activatedAt:
+              type: 'null'
+            totals:
+              type: 'null'
+            projectedExpectedPaise:
+              "$ref": "#/components/schemas/NonnegativeIntegerString"
+      - if:
+          properties:
+            status:
+              const: ACTIVATED
+          required:
+          - status
+        then:
+          properties:
+            activatedAt:
+              "$ref": "#/components/schemas/UtcInstant"
+            totals:
+              "$ref": "#/components/schemas/Totals"
+            projectedExpectedPaise:
+              type: 'null'
+    PreviewParticipant:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          "$ref": "#/components/schemas/EntityId"
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Nonblank after whitespace validation; Unicode text.
+        currentGroupMember:
+          type: boolean
+      required:
+      - id
+      - name
+      - currentGroupMember
+    ValidationIssue:
+      type: object
+      additionalProperties: false
+      properties:
+        field:
+          type: string
+        code:
+          type: string
+        message:
+          type: string
+      required:
+      - field
+      - code
+      - message
+    Preview:
+      type: object
+      additionalProperties: false
+      properties:
+        collectionId:
+          "$ref": "#/components/schemas/EntityId"
+        draftVersion:
+          "$ref": "#/components/schemas/DraftVersion"
+        title:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Nonblank after whitespace validation; Unicode text.
+        amountPaise:
+          "$ref": "#/components/schemas/PositivePaise"
+        dueDate:
+          "$ref": "#/components/schemas/IstDate"
+        currency:
+          type: string
+          const: INR
+        participants:
+          type: array
+          items:
+            "$ref": "#/components/schemas/PreviewParticipant"
+          maxItems: 500
+        participantCount:
+          type: integer
+          minimum: 0
+          maximum: 500
+        projectedExpectedPaise:
+          "$ref": "#/components/schemas/NonnegativeIntegerString"
+        canActivate:
+          type: boolean
+        validationIssues:
+          type: array
+          items:
+            "$ref": "#/components/schemas/ValidationIssue"
+      required:
+      - collectionId
+      - draftVersion
+      - title
+      - amountPaise
+      - dueDate
+      - currency
+      - participants
+      - participantCount
+      - projectedExpectedPaise
+      - canActivate
+      - validationIssues
+    ActivationResult:
+      type: object
+      additionalProperties: false
+      properties:
+        collectionId:
+          "$ref": "#/components/schemas/EntityId"
+        status:
+          type: string
+          const: ACTIVATED
+        draftVersion:
+          "$ref": "#/components/schemas/DraftVersion"
+        issuedObligationCount:
+          type: integer
+          minimum: 1
+          maximum: 500
+        activatedAt:
+          "$ref": "#/components/schemas/UtcInstant"
+        replayed:
+          type: boolean
+      required:
+      - collectionId
+      - status
+      - draftVersion
+      - issuedObligationCount
+      - activatedAt
+      - replayed
+    Cancellation:
+      type: object
+      additionalProperties: false
+      properties:
+        cancelledAt:
+          "$ref": "#/components/schemas/UtcInstant"
+        cancelledBy:
+          "$ref": "#/components/schemas/EntityId"
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: Nonblank cancellation or reversal reason.
+      required:
+      - cancelledAt
+      - cancelledBy
+      - reason
+    Reversal:
+      type: object
+      additionalProperties: false
+      properties:
+        reversedAt:
+          "$ref": "#/components/schemas/UtcInstant"
+        reversedBy:
+          "$ref": "#/components/schemas/EntityId"
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: Nonblank cancellation or reversal reason.
+      required:
+      - reversedAt
+      - reversedBy
+      - reason
+    Obligation:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          "$ref": "#/components/schemas/EntityId"
+        collectionId:
+          "$ref": "#/components/schemas/EntityId"
+        participantId:
+          "$ref": "#/components/schemas/EntityId"
+        participantNameAtIssue:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Nonblank after whitespace validation; Unicode text.
+        amountPaise:
+          "$ref": "#/components/schemas/PositivePaise"
+        currency:
+          type: string
+          const: INR
+        dueDate:
+          "$ref": "#/components/schemas/IstDate"
+        status:
+          "$ref": "#/components/schemas/ObligationStatus"
+        issuedAt:
+          "$ref": "#/components/schemas/UtcInstant"
+        cancellation:
+          anyOf:
+          - "$ref": "#/components/schemas/Cancellation"
+          - type: 'null'
+      required:
+      - id
+      - collectionId
+      - participantId
+      - participantNameAtIssue
+      - amountPaise
+      - currency
+      - dueDate
+      - status
+      - issuedAt
+      - cancellation
+      allOf:
+      - if:
+          properties:
+            status:
+              const: CANCELLED
+          required:
+          - status
+        then:
+          properties:
+            cancellation:
+              "$ref": "#/components/schemas/Cancellation"
+      - if:
+          properties:
+            status:
+              enum:
+              - OUTSTANDING
+              - OVERDUE
+              - PAID
+          required:
+          - status
+        then:
+          properties:
+            cancellation:
+              type: 'null'
+    ReasonRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: Nonblank cancellation or reversal reason.
+      required:
+      - reason
+    ManualPaymentRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        manualRequestId:
+          "$ref": "#/components/schemas/Uuid"
+        channel:
+          type: string
+          enum:
+          - MANUAL_CASH
+          - MANUAL_UPI
+        amountPaise:
+          "$ref": "#/components/schemas/PositivePaise"
+        paymentDate:
+          "$ref": "#/components/schemas/IstDate"
+        externalUpiReference:
+          anyOf:
+          - type: string
+            description: Optional opaque reference; normalize using ARCH-002 §5.1
+              exact Unicode White_Space set, then at most 256 characters; blank becomes
+              null.
+          - type: 'null'
+      required:
+      - manualRequestId
+      - channel
+      - amountPaise
+      - paymentDate
+      description: Full amount required. Manual date must not be in the future in
+        IST. Cash requires absent/null reference (blank after normalization counts
+        as absent). Reuse request UUID only for matching logical retries.
+    Payment:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          "$ref": "#/components/schemas/EntityId"
+        obligationId:
+          "$ref": "#/components/schemas/EntityId"
+        channel:
+          "$ref": "#/components/schemas/PaymentChannel"
+        amountPaise:
+          "$ref": "#/components/schemas/PositivePaise"
+        currency:
+          type: string
+          const: INR
+        attemptId:
+          anyOf:
+          - "$ref": "#/components/schemas/EntityId"
+          - type: 'null'
+        simulatedReference:
+          anyOf:
+          - "$ref": "#/components/schemas/Uuid"
+          - type: 'null'
+        manualRequestId:
+          anyOf:
+          - "$ref": "#/components/schemas/Uuid"
+          - type: 'null'
+        paymentDate:
+          anyOf:
+          - "$ref": "#/components/schemas/IstDate"
+          - type: 'null'
+        externalUpiReference:
+          anyOf:
+          - type: string
+            description: Optional opaque reference; normalize using ARCH-002 §5.1
+              exact Unicode White_Space set, then at most 256 characters; blank becomes
+              null.
+          - type: 'null'
+        recordedBy:
+          anyOf:
+          - "$ref": "#/components/schemas/EntityId"
+          - type: 'null'
+        recordedAt:
+          "$ref": "#/components/schemas/UtcInstant"
+        status:
+          type: string
+          enum:
+          - ACTIVE
+          - REVERSED
+        reversal:
+          anyOf:
+          - "$ref": "#/components/schemas/Reversal"
+          - type: 'null'
+      required:
+      - id
+      - obligationId
+      - channel
+      - amountPaise
+      - currency
+      - attemptId
+      - simulatedReference
+      - manualRequestId
+      - paymentDate
+      - externalUpiReference
+      - recordedBy
+      - recordedAt
+      - status
+      - reversal
+      description: 'Simulated: attemptId and simulatedReference present, manual fields
+        null, status ACTIVE. Manual: manualRequestId, paymentDate, recordedBy present,
+        attemptId and simulatedReference null; UPI reference optional only for MANUAL_UPI.
+        Reversal present iff REVERSED.'
+      allOf:
+      - if:
+          properties:
+            channel:
+              const: SIMULATED
+          required:
+          - channel
+        then:
+          properties:
+            attemptId:
+              "$ref": "#/components/schemas/EntityId"
+            simulatedReference:
+              "$ref": "#/components/schemas/Uuid"
+            manualRequestId:
+              type: 'null'
+            paymentDate:
+              type: 'null'
+            externalUpiReference:
+              type: 'null'
+            recordedBy:
+              type: 'null'
+            status:
+              const: ACTIVE
+            reversal:
+              type: 'null'
+      - if:
+          properties:
+            channel:
+              enum:
+              - MANUAL_CASH
+              - MANUAL_UPI
+          required:
+          - channel
+        then:
+          properties:
+            attemptId:
+              type: 'null'
+            simulatedReference:
+              type: 'null'
+            manualRequestId:
+              "$ref": "#/components/schemas/Uuid"
+            paymentDate:
+              "$ref": "#/components/schemas/IstDate"
+            recordedBy:
+              "$ref": "#/components/schemas/EntityId"
+      - if:
+          properties:
+            channel:
+              const: MANUAL_CASH
+          required:
+          - channel
+        then:
+          properties:
+            externalUpiReference:
+              type: 'null'
+      - if:
+          properties:
+            status:
+              const: ACTIVE
+          required:
+          - status
+        then:
+          properties:
+            reversal:
+              type: 'null'
+      - if:
+          properties:
+            status:
+              const: REVERSED
+          required:
+          - status
+        then:
+          properties:
+            reversal:
+              "$ref": "#/components/schemas/Reversal"
+    ManualPaymentResult:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          "$ref": "#/components/schemas/EntityId"
+        obligationId:
+          "$ref": "#/components/schemas/EntityId"
+        channel:
+          type: string
+          enum:
+          - MANUAL_CASH
+          - MANUAL_UPI
+        amountPaise:
+          "$ref": "#/components/schemas/PositivePaise"
+        currency:
+          type: string
+          const: INR
+        attemptId:
+          anyOf:
+          - "$ref": "#/components/schemas/EntityId"
+          - type: 'null'
+        simulatedReference:
+          anyOf:
+          - "$ref": "#/components/schemas/Uuid"
+          - type: 'null'
+        manualRequestId:
+          anyOf:
+          - "$ref": "#/components/schemas/Uuid"
+          - type: 'null'
+        paymentDate:
+          anyOf:
+          - "$ref": "#/components/schemas/IstDate"
+          - type: 'null'
+        externalUpiReference:
+          anyOf:
+          - type: string
+            description: Optional opaque reference; normalize using ARCH-002 §5.1
+              exact Unicode White_Space set, then at most 256 characters; blank becomes
+              null.
+          - type: 'null'
+        recordedBy:
+          anyOf:
+          - "$ref": "#/components/schemas/EntityId"
+          - type: 'null'
+        recordedAt:
+          "$ref": "#/components/schemas/UtcInstant"
+        status:
+          type: string
+          enum:
+          - ACTIVE
+          - REVERSED
+        reversal:
+          anyOf:
+          - "$ref": "#/components/schemas/Reversal"
+          - type: 'null'
+        replayed:
+          type: boolean
+      required:
+      - id
+      - obligationId
+      - channel
+      - amountPaise
+      - currency
+      - attemptId
+      - simulatedReference
+      - manualRequestId
+      - paymentDate
+      - externalUpiReference
+      - recordedBy
+      - recordedAt
+      - status
+      - reversal
+      - replayed
+      allOf:
+      - if:
+          properties:
+            channel:
+              const: SIMULATED
+          required:
+          - channel
+        then:
+          properties:
+            attemptId:
+              "$ref": "#/components/schemas/EntityId"
+            simulatedReference:
+              "$ref": "#/components/schemas/Uuid"
+            manualRequestId:
+              type: 'null'
+            paymentDate:
+              type: 'null'
+            externalUpiReference:
+              type: 'null'
+            recordedBy:
+              type: 'null'
+            status:
+              const: ACTIVE
+            reversal:
+              type: 'null'
+      - if:
+          properties:
+            channel:
+              enum:
+              - MANUAL_CASH
+              - MANUAL_UPI
+          required:
+          - channel
+        then:
+          properties:
+            attemptId:
+              type: 'null'
+            simulatedReference:
+              type: 'null'
+            manualRequestId:
+              "$ref": "#/components/schemas/Uuid"
+            paymentDate:
+              "$ref": "#/components/schemas/IstDate"
+            recordedBy:
+              "$ref": "#/components/schemas/EntityId"
+      - if:
+          properties:
+            channel:
+              const: MANUAL_CASH
+          required:
+          - channel
+        then:
+          properties:
+            externalUpiReference:
+              type: 'null'
+      - if:
+          properties:
+            status:
+              const: ACTIVE
+          required:
+          - status
+        then:
+          properties:
+            reversal:
+              type: 'null'
+      - if:
+          properties:
+            status:
+              const: REVERSED
+          required:
+          - status
+        then:
+          properties:
+            reversal:
+              "$ref": "#/components/schemas/Reversal"
+    Attempt:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          "$ref": "#/components/schemas/EntityId"
+        obligationId:
+          "$ref": "#/components/schemas/EntityId"
+        attemptNumber:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        status:
+          "$ref": "#/components/schemas/AttemptStatus"
+        initiatedAt:
+          "$ref": "#/components/schemas/UtcInstant"
+        deadlineAt:
+          "$ref": "#/components/schemas/UtcInstant"
+        resolvedAt:
+          anyOf:
+          - "$ref": "#/components/schemas/UtcInstant"
+          - type: 'null'
+        failureReason:
+          anyOf:
+          - "$ref": "#/components/schemas/AttemptFailureReason"
+          - type: 'null'
+        acceptedPaymentId:
+          anyOf:
+          - "$ref": "#/components/schemas/EntityId"
+          - type: 'null'
+      required:
+      - id
+      - obligationId
+      - attemptNumber
+      - status
+      - initiatedAt
+      - deadlineAt
+      - resolvedAt
+      - failureReason
+      - acceptedPaymentId
+      description: Pending has no resolution or payment. Failed has resolution and
+        reason, no payment. Succeeded has resolution and acceptedPaymentId, no failure
+        reason. Deadline equals initiatedAt + five minutes.
+      allOf:
+      - if:
+          properties:
+            status:
+              const: PENDING
+          required:
+          - status
+        then:
+          properties:
+            resolvedAt:
+              type: 'null'
+            failureReason:
+              type: 'null'
+            acceptedPaymentId:
+              type: 'null'
+      - if:
+          properties:
+            status:
+              const: FAILED
+          required:
+          - status
+        then:
+          properties:
+            resolvedAt:
+              "$ref": "#/components/schemas/UtcInstant"
+            failureReason:
+              "$ref": "#/components/schemas/AttemptFailureReason"
+            acceptedPaymentId:
+              type: 'null'
+      - if:
+          properties:
+            status:
+              const: SUCCEEDED
+          required:
+          - status
+        then:
+          properties:
+            resolvedAt:
+              "$ref": "#/components/schemas/UtcInstant"
+            failureReason:
+              type: 'null'
+            acceptedPaymentId:
+              "$ref": "#/components/schemas/EntityId"
+    ObligationDetail:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          "$ref": "#/components/schemas/EntityId"
+        collectionId:
+          "$ref": "#/components/schemas/EntityId"
+        participantId:
+          "$ref": "#/components/schemas/EntityId"
+        participantNameAtIssue:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Nonblank after whitespace validation; Unicode text.
+        amountPaise:
+          "$ref": "#/components/schemas/PositivePaise"
+        currency:
+          type: string
+          const: INR
+        dueDate:
+          "$ref": "#/components/schemas/IstDate"
+        status:
+          "$ref": "#/components/schemas/ObligationStatus"
+        issuedAt:
+          "$ref": "#/components/schemas/UtcInstant"
+        cancellation:
+          anyOf:
+          - "$ref": "#/components/schemas/Cancellation"
+          - type: 'null'
+        activePayment:
+          anyOf:
+          - "$ref": "#/components/schemas/Payment"
+          - type: 'null'
+        latestAttempt:
+          anyOf:
+          - "$ref": "#/components/schemas/Attempt"
+          - type: 'null'
+      required:
+      - id
+      - collectionId
+      - participantId
+      - participantNameAtIssue
+      - amountPaise
+      - currency
+      - dueDate
+      - status
+      - issuedAt
+      - cancellation
+      - activePayment
+      - latestAttempt
+      allOf:
+      - if:
+          properties:
+            status:
+              const: CANCELLED
+          required:
+          - status
+        then:
+          properties:
+            cancellation:
+              "$ref": "#/components/schemas/Cancellation"
+      - if:
+          properties:
+            status:
+              enum:
+              - OUTSTANDING
+              - OVERDUE
+              - PAID
+          required:
+          - status
+        then:
+          properties:
+            cancellation:
+              type: 'null'
+      - if:
+          properties:
+            status:
+              const: PAID
+          required:
+          - status
+        then:
+          properties:
+            activePayment:
+              "$ref": "#/components/schemas/Payment"
+      - if:
+          properties:
+            status:
+              enum:
+              - OUTSTANDING
+              - OVERDUE
+              - CANCELLED
+          required:
+          - status
+        then:
+          properties:
+            activePayment:
+              type: 'null'
+    ResultDelivery:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          "$ref": "#/components/schemas/EntityId"
+        attemptId:
+          "$ref": "#/components/schemas/EntityId"
+        resultId:
+          "$ref": "#/components/schemas/Uuid"
+        receivedOutcome:
+          type: string
+          enum:
+          - SUCCESS
+          - FAILURE
+        classification:
+          type: string
+          enum:
+          - FIRST
+          - DUPLICATE
+          - CONFLICTING
+          - LATE
+        disposition:
+          type: string
+          enum:
+          - ACCEPTED_SUCCESS
+          - ACCEPTED_FAILURE
+          - REJECTED_PAID
+          - REJECTED_CANCELLED
+          - TIMED_OUT
+          - PRESERVED_TERMINAL
+        reasonCode:
+          anyOf:
+          - type: string
+          - type: 'null'
+        receivedAt:
+          "$ref": "#/components/schemas/UtcInstant"
+        processedAt:
+          "$ref": "#/components/schemas/UtcInstant"
+      required:
+      - id
+      - attemptId
+      - resultId
+      - receivedOutcome
+      - classification
+      - disposition
+      - reasonCode
+      - receivedAt
+      - processedAt
+    Reconciliation:
+      type: object
+      additionalProperties: false
+      properties:
+        collectionId:
+          "$ref": "#/components/schemas/EntityId"
+        asOf:
+          "$ref": "#/components/schemas/UtcInstant"
+        businessDate:
+          "$ref": "#/components/schemas/IstDate"
+        currency:
+          type: string
+          const: INR
+        totals:
+          "$ref": "#/components/schemas/Totals"
+        obligationCounts:
+          type: object
+          additionalProperties: false
+          properties:
+            paid:
+              type: integer
+              minimum: 0
+              maximum: 500
+            outstanding:
+              type: integer
+              minimum: 0
+              maximum: 500
+            overdue:
+              type: integer
+              minimum: 0
+              maximum: 500
+            cancelled:
+              type: integer
+              minimum: 0
+              maximum: 500
+          required:
+          - paid
+          - outstanding
+          - overdue
+          - cancelled
+      required:
+      - collectionId
+      - asOf
+      - businessDate
+      - currency
+      - totals
+      - obligationCounts
+    Link:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          "$ref": "#/components/schemas/EntityId"
+        obligationId:
+          "$ref": "#/components/schemas/EntityId"
+        status:
+          type: string
+          enum:
+          - VALID
+          - REVOKED
+        previousLinkId:
+          anyOf:
+          - "$ref": "#/components/schemas/EntityId"
+          - type: 'null'
+        issuedAt:
+          "$ref": "#/components/schemas/UtcInstant"
+        revokedAt:
+          anyOf:
+          - "$ref": "#/components/schemas/UtcInstant"
+          - type: 'null'
+        shareUrl:
+          anyOf:
+          - type: string
+            format: uri
+            description: Confidential configured-origin URL with fragment credential.
+              Null for revoked link. Never log.
+          - type: 'null'
+      required:
+      - id
+      - obligationId
+      - status
+      - previousLinkId
+      - issuedAt
+      - revokedAt
+      - shareUrl
+      description: Valid link has shareUrl and null revokedAt; revoked link has null
+        shareUrl and populated revokedAt. A paid or cancelled obligation may retain
+        a valid viewing link.
+      allOf:
+      - if:
+          properties:
+            status:
+              const: VALID
+          required:
+          - status
+        then:
+          properties:
+            revokedAt:
+              type: 'null'
+            shareUrl:
+              type: string
+              format: uri
+      - if:
+          properties:
+            status:
+              const: REVOKED
+          required:
+          - status
+        then:
+          properties:
+            revokedAt:
+              "$ref": "#/components/schemas/UtcInstant"
+            shareUrl:
+              type: 'null'
+    AuthorizeCopy:
+      type: object
+      additionalProperties: false
+      properties:
+        reviewedLinkId:
+          "$ref": "#/components/schemas/EntityId"
+      required:
+      - reviewedLinkId
+    Reminder:
+      type: object
+      additionalProperties: false
+      properties:
+        obligationId:
+          "$ref": "#/components/schemas/EntityId"
+        linkId:
+          "$ref": "#/components/schemas/EntityId"
+        message:
+          type: string
+          description: Confidential reminder message with private URL.
+        validatedAt:
+          "$ref": "#/components/schemas/UtcInstant"
+      required:
+      - obligationId
+      - linkId
+      - message
+      - validatedAt
+    GuestAttempt:
+      type: object
+      additionalProperties: false
+      properties:
+        attemptNumber:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        status:
+          "$ref": "#/components/schemas/AttemptStatus"
+        initiatedAt:
+          "$ref": "#/components/schemas/UtcInstant"
+        deadlineAt:
+          "$ref": "#/components/schemas/UtcInstant"
+        resolvedAt:
+          anyOf:
+          - "$ref": "#/components/schemas/UtcInstant"
+          - type: 'null'
+        failureReason:
+          anyOf:
+          - "$ref": "#/components/schemas/AttemptFailureReason"
+          - type: 'null'
+      required:
+      - attemptNumber
+      - status
+      - initiatedAt
+      - deadlineAt
+      - resolvedAt
+      - failureReason
+      allOf:
+      - if:
+          properties:
+            status:
+              const: PENDING
+          required:
+          - status
+        then:
+          properties:
+            resolvedAt:
+              type: 'null'
+            failureReason:
+              type: 'null'
+      - if:
+          properties:
+            status:
+              const: FAILED
+          required:
+          - status
+        then:
+          properties:
+            resolvedAt:
+              "$ref": "#/components/schemas/UtcInstant"
+            failureReason:
+              "$ref": "#/components/schemas/AttemptFailureReason"
+      - if:
+          properties:
+            status:
+              const: SUCCEEDED
+          required:
+          - status
+        then:
+          properties:
+            resolvedAt:
+              "$ref": "#/components/schemas/UtcInstant"
+            failureReason:
+              type: 'null'
+    GuestPaymentRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        collectorDisplayName:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Nonblank after whitespace validation; Unicode text.
+        participantLabel:
+          type: string
+          minLength: 1
+          maxLength: 120
+        collectionTitle:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Nonblank after whitespace validation; Unicode text.
+        amountPaise:
+          "$ref": "#/components/schemas/PositivePaise"
+        currency:
+          type: string
+          const: INR
+        dueDate:
+          "$ref": "#/components/schemas/IstDate"
+        obligationStatus:
+          "$ref": "#/components/schemas/ObligationStatus"
+        canStartNewAttempt:
+          type: boolean
+        latestAttempt:
+          anyOf:
+          - "$ref": "#/components/schemas/GuestAttempt"
+          - type: 'null'
+        pollAfterSeconds:
+          anyOf:
+          - type: integer
+            minimum: 1
+          - type: 'null'
+      required:
+      - collectorDisplayName
+      - participantLabel
+      - collectionTitle
+      - amountPaise
+      - currency
+      - dueDate
+      - obligationStatus
+      - canStartNewAttempt
+      - latestAttempt
+      - pollAfterSeconds
+    GuestInitiateRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        expectedLatestAttemptNumber:
+          anyOf:
+          - type: integer
+            minimum: 1
+            maximum: 2147483647
+          - type: 'null'
+      required:
+      - expectedLatestAttemptNumber
+    GuestInitiationResult:
+      type: object
+      additionalProperties: false
+      properties:
+        obligationStatus:
+          type: string
+          enum:
+          - OUTSTANDING
+          - OVERDUE
+        canStartNewAttempt:
+          const: false
+        latestAttempt:
+          allOf:
+          - "$ref": "#/components/schemas/GuestAttempt"
+          - properties:
+              status:
+                const: PENDING
+        pollAfterSeconds:
+          type: integer
+          minimum: 1
+      required:
+      - obligationStatus
+      - canStartNewAttempt
+      - latestAttempt
+      - pollAfterSeconds
+    Problem:
+      type: object
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        code:
+          type: string
+          pattern: "^[A-Z][A-Z0-9_]*$"
+        detail:
+          type: string
+        requestId:
+          "$ref": "#/components/schemas/Uuid"
+        errors:
+          type: array
+          items:
+            "$ref": "#/components/schemas/ValidationIssue"
+      required:
+      - type
+      - title
+      - status
+      - code
+      - requestId
+    ParticipantPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/Participant"
+          maxItems: 100
+        page:
+          type: integer
+          minimum: 0
+        size:
+          type: integer
+          minimum: 1
+          maximum: 100
+        totalItems:
+          "$ref": "#/components/schemas/NonnegativeIntegerString"
+      required:
+      - items
+      - page
+      - size
+      - totalItems
+    GroupPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/Group"
+          maxItems: 100
+        page:
+          type: integer
+          minimum: 0
+        size:
+          type: integer
+          minimum: 1
+          maximum: 100
+        totalItems:
+          "$ref": "#/components/schemas/NonnegativeIntegerString"
+      required:
+      - items
+      - page
+      - size
+      - totalItems
+    CollectionPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/Collection"
+          maxItems: 100
+        page:
+          type: integer
+          minimum: 0
+        size:
+          type: integer
+          minimum: 1
+          maximum: 100
+        totalItems:
+          "$ref": "#/components/schemas/NonnegativeIntegerString"
+      required:
+      - items
+      - page
+      - size
+      - totalItems
+    ObligationPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/Obligation"
+          maxItems: 100
+        page:
+          type: integer
+          minimum: 0
+        size:
+          type: integer
+          minimum: 1
+          maximum: 100
+        totalItems:
+          "$ref": "#/components/schemas/NonnegativeIntegerString"
+      required:
+      - items
+      - page
+      - size
+      - totalItems
+    PaymentPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/Payment"
+          maxItems: 100
+        page:
+          type: integer
+          minimum: 0
+        size:
+          type: integer
+          minimum: 1
+          maximum: 100
+        totalItems:
+          "$ref": "#/components/schemas/NonnegativeIntegerString"
+      required:
+      - items
+      - page
+      - size
+      - totalItems
+    AttemptPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/Attempt"
+          maxItems: 100
+        page:
+          type: integer
+          minimum: 0
+        size:
+          type: integer
+          minimum: 1
+          maximum: 100
+        totalItems:
+          "$ref": "#/components/schemas/NonnegativeIntegerString"
+      required:
+      - items
+      - page
+      - size
+      - totalItems
+    ResultDeliveryPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/ResultDelivery"
+          maxItems: 100
+        page:
+          type: integer
+          minimum: 0
+        size:
+          type: integer
+          minimum: 1
+          maximum: 100
+        totalItems:
+          "$ref": "#/components/schemas/NonnegativeIntegerString"
+      required:
+      - items
+      - page
+      - size
+      - totalItems
+  headers:
+    RequestId:
+      schema:
+        "$ref": "#/components/schemas/Uuid"
+      description: Server-generated correlation identifier.
+    NoStore:
+      schema:
+        type: string
+        const: no-store
+      description: No caching of API responses.
+    SessionCookie:
+      description: Bootstrap, rotated or expired session cookie as appropriate.
+      schema:
+        type: string
+    RetryAfter:
+      schema:
+        type: integer
+        minimum: 1
+      description: Seconds until retry is allowed.
+  responses:
+    Error400MalformedRequest:
+      description: Malformed request — MALFORMED_REQUEST
+      headers:
+        X-Request-ID:
+          "$ref": "#/components/headers/RequestId"
+        Cache-Control:
+          "$ref": "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - "$ref": "#/components/schemas/Problem"
+            - type: object
+              properties:
+                status:
+                  const: 400
+                code:
+                  type: string
+                  enum:
+                  - MALFORMED_REQUEST
+          examples:
+            malformed_request:
+              value:
+                type: https://anvaya.example/problems/malformed-request
+                title: Malformed request
+                status: 400
+                code: MALFORMED_REQUEST
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+    Error429RateLimitExceeded:
+      description: Rate limit exceeded — RATE_LIMIT_EXCEEDED
+      headers:
+        X-Request-ID:
+          "$ref": "#/components/headers/RequestId"
+        Cache-Control:
+          "$ref": "#/components/headers/NoStore"
+        Retry-After:
+          "$ref": "#/components/headers/RetryAfter"
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - "$ref": "#/components/schemas/Problem"
+            - type: object
+              properties:
+                status:
+                  const: 429
+                code:
+                  type: string
+                  enum:
+                  - RATE_LIMIT_EXCEEDED
+          examples:
+            rate_limit_exceeded:
+              value:
+                type: https://anvaya.example/problems/rate-limit-exceeded
+                title: Rate limit exceeded
+                status: 429
+                code: RATE_LIMIT_EXCEEDED
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+    Error500InternalError:
+      description: Unexpected internal error — INTERNAL_ERROR
+      headers:
+        X-Request-ID:
+          "$ref": "#/components/headers/RequestId"
+        Cache-Control:
+          "$ref": "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - "$ref": "#/components/schemas/Problem"
+            - type: object
+              properties:
+                status:
+                  const: 500
+                code:
+                  type: string
+                  enum:
+                  - INTERNAL_ERROR
+          examples:
+            internal_error:
+              value:
+                type: https://anvaya.example/problems/internal-error
+                title: Unexpected internal error
+                status: 500
+                code: INTERNAL_ERROR
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+    Error503TemporaryFailure:
+      description: Temporary failure or uncertain command outcome — TEMPORARY_FAILURE
+      headers:
+        X-Request-ID:
+          "$ref": "#/components/headers/RequestId"
+        Cache-Control:
+          "$ref": "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - "$ref": "#/components/schemas/Problem"
+            - type: object
+              properties:
+                status:
+                  const: 503
+                code:
+                  type: string
+                  enum:
+                  - TEMPORARY_FAILURE
+          examples:
+            temporary_failure:
+              value:
+                type: https://anvaya.example/problems/temporary-failure
+                title: Temporary failure or uncertain command outcome
+                status: 503
+                code: TEMPORARY_FAILURE
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+    Error403CsrfInvalidForbidden:
+      description: Request forbidden — CSRF_INVALID, FORBIDDEN
+      headers:
+        X-Request-ID:
+          "$ref": "#/components/headers/RequestId"
+        Cache-Control:
+          "$ref": "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - "$ref": "#/components/schemas/Problem"
+            - type: object
+              properties:
+                status:
+                  const: 403
+                code:
+                  type: string
+                  enum:
+                  - CSRF_INVALID
+                  - FORBIDDEN
+          examples:
+            csrf_invalid:
+              value:
+                type: https://anvaya.example/problems/csrf-invalid
+                title: Request forbidden
+                status: 403
+                code: CSRF_INVALID
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+            forbidden:
+              value:
+                type: https://anvaya.example/problems/forbidden
+                title: Request forbidden
+                status: 403
+                code: FORBIDDEN
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+    Error409EmailAlreadyRegistered:
+      description: Business conflict — EMAIL_ALREADY_REGISTERED
+      headers:
+        X-Request-ID:
+          "$ref": "#/components/headers/RequestId"
+        Cache-Control:
+          "$ref": "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - "$ref": "#/components/schemas/Problem"
+            - type: object
+              properties:
+                status:
+                  const: 409
+                code:
+                  type: string
+                  enum:
+                  - EMAIL_ALREADY_REGISTERED
+          examples:
+            email_already_registered:
+              value:
+                type: https://anvaya.example/problems/email-already-registered
+                title: Business conflict
+                status: 409
+                code: EMAIL_ALREADY_REGISTERED
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+    Error413RequestTooLarge:
+      description: Request exceeds size limit — REQUEST_TOO_LARGE
+      headers:
+        X-Request-ID:
+          "$ref": "#/components/headers/RequestId"
+        Cache-Control:
+          "$ref": "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - "$ref": "#/components/schemas/Problem"
+            - type: object
+              properties:
+                status:
+                  const: 413
+                code:
+                  type: string
+                  enum:
+                  - REQUEST_TOO_LARGE
+          examples:
+            request_too_large:
+              value:
+                type: https://anvaya.example/problems/request-too-large
+                title: Request exceeds size limit
+                status: 413
+                code: REQUEST_TOO_LARGE
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+    Error415UnsupportedMediaType:
+      description: Unsupported media type — UNSUPPORTED_MEDIA_TYPE
+      headers:
+        X-Request-ID:
+          "$ref": "#/components/headers/RequestId"
+        Cache-Control:
+          "$ref": "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - "$ref": "#/components/schemas/Problem"
+            - type: object
+              properties:
+                status:
+                  const: 415
+                code:
+                  type: string
+                  enum:
+                  - UNSUPPORTED_MEDIA_TYPE
+          examples:
+            unsupported_media_type:
+              value:
+                type: https://anvaya.example/problems/unsupported-media-type
+                title: Unsupported media type
+                status: 415
+                code: UNSUPPORTED_MEDIA_TYPE
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+    Error422ValidationFailedPasswordPolicyViolation:
+      description: Validation failed — VALIDATION_FAILED, PASSWORD_POLICY_VIOLATION
+      headers:
+        X-Request-ID:
+          "$ref": "#/components/headers/RequestId"
+        Cache-Control:
+          "$ref": "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - "$ref": "#/components/schemas/Problem"
+            - type: object
+              properties:
+                status:
+                  const: 422
+                code:
+                  type: string
+                  enum:
+                  - VALIDATION_FAILED
+                  - PASSWORD_POLICY_VIOLATION
+          examples:
+            validation_failed:
+              value:
+                type: https://anvaya.example/problems/validation-failed
+                title: Validation failed
+                status: 422
+                code: VALIDATION_FAILED
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+            password_policy_violation:
+              value:
+                type: https://anvaya.example/problems/password-policy-violation
+                title: Validation failed
+                status: 422
+                code: PASSWORD_POLICY_VIOLATION
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+    Error503TemporaryFailureCommandOutcomeUnknown:
+      description: Temporary failure or uncertain command outcome — TEMPORARY_FAILURE,
+        COMMAND_OUTCOME_UNKNOWN
+      headers:
+        X-Request-ID:
+          "$ref": "#/components/headers/RequestId"
+        Cache-Control:
+          "$ref": "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - "$ref": "#/components/schemas/Problem"
+            - type: object
+              properties:
+                status:
+                  const: 503
+                code:
+                  type: string
+                  enum:
+                  - TEMPORARY_FAILURE
+                  - COMMAND_OUTCOME_UNKNOWN
+          examples:
+            temporary_failure:
+              value:
+                type: https://anvaya.example/problems/temporary-failure
+                title: Temporary failure or uncertain command outcome
+                status: 503
+                code: TEMPORARY_FAILURE
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+            command_outcome_unknown:
+              value:
+                type: https://anvaya.example/problems/command-outcome-unknown
+                title: Command outcome uncertain
+                status: 503
+                code: COMMAND_OUTCOME_UNKNOWN
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: Retrieve current state or use the supported replay contract
+                  before continuing.
+    Error401InvalidCredentials:
+      description: Authentication failed — INVALID_CREDENTIALS
+      headers:
+        X-Request-ID:
+          "$ref": "#/components/headers/RequestId"
+        Cache-Control:
+          "$ref": "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - "$ref": "#/components/schemas/Problem"
+            - type: object
+              properties:
+                status:
+                  const: 401
+                code:
+                  type: string
+                  enum:
+                  - INVALID_CREDENTIALS
+          examples:
+            invalid_credentials:
+              value:
+                type: https://anvaya.example/problems/invalid-credentials
+                title: Invalid credentials
+                status: 401
+                code: INVALID_CREDENTIALS
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The supplied email or password is invalid.
+    Error422ValidationFailed:
+      description: Validation failed — VALIDATION_FAILED
+      headers:
+        X-Request-ID:
+          "$ref": "#/components/headers/RequestId"
+        Cache-Control:
+          "$ref": "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - "$ref": "#/components/schemas/Problem"
+            - type: object
+              properties:
+                status:
+                  const: 422
+                code:
+                  type: string
+                  enum:
+                  - VALIDATION_FAILED
+          examples:
+            validation_failed:
+              value:
+                type: https://anvaya.example/problems/validation-failed
+                title: Validation failed
+                status: 422
+                code: VALIDATION_FAILED
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+    Error401AuthenticationRequired:
+      description: Authentication failed — AUTHENTICATION_REQUIRED
+      headers:
+        X-Request-ID:
+          "$ref": "#/components/headers/RequestId"
+        Cache-Control:
+          "$ref": "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - "$ref": "#/components/schemas/Problem"
+            - type: object
+              properties:
+                status:
+                  const: 401
+                code:
+                  type: string
+                  enum:
+                  - AUTHENTICATION_REQUIRED
+          examples:
+            authentication_required:
+              value:
+                type: https://anvaya.example/problems/authentication-required
+                title: Authentication failed
+                status: 401
+                code: AUTHENTICATION_REQUIRED
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+    Error403Forbidden:
+      description: Request forbidden — FORBIDDEN
+      headers:
+        X-Request-ID:
+          "$ref": "#/components/headers/RequestId"
+        Cache-Control:
+          "$ref": "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - "$ref": "#/components/schemas/Problem"
+            - type: object
+              properties:
+                status:
+                  const: 403
+                code:
+                  type: string
+                  enum:
+                  - FORBIDDEN
+          examples:
+            forbidden:
+              value:
+                type: https://anvaya.example/problems/forbidden
+                title: Request forbidden
+                status: 403
+                code: FORBIDDEN
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+    Error404ResourceNotFound:
+      description: Resource unavailable — RESOURCE_NOT_FOUND
+      headers:
+        X-Request-ID:
+          "$ref": "#/components/headers/RequestId"
+        Cache-Control:
+          "$ref": "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - "$ref": "#/components/schemas/Problem"
+            - type: object
+              properties:
+                status:
+                  const: 404
+                code:
+                  type: string
+                  enum:
+                  - RESOURCE_NOT_FOUND
+          examples:
+            resource_not_found:
+              value:
+                type: https://anvaya.example/problems/resource-not-found
+                title: Resource unavailable
+                status: 404
+                code: RESOURCE_NOT_FOUND
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+    Error422ValidationFailedInvalidParticipantSelection:
+      description: Validation failed — VALIDATION_FAILED, INVALID_PARTICIPANT_SELECTION
+      headers:
+        X-Request-ID:
+          "$ref": "#/components/headers/RequestId"
+        Cache-Control:
+          "$ref": "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - "$ref": "#/components/schemas/Problem"
+            - type: object
+              properties:
+                status:
+                  const: 422
+                code:
+                  type: string
+                  enum:
+                  - VALIDATION_FAILED
+                  - INVALID_PARTICIPANT_SELECTION
+          examples:
+            validation_failed:
+              value:
+                type: https://anvaya.example/problems/validation-failed
+                title: Validation failed
+                status: 422
+                code: VALIDATION_FAILED
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+            invalid_participant_selection:
+              value:
+                type: https://anvaya.example/problems/invalid-participant-selection
+                title: Validation failed
+                status: 422
+                code: INVALID_PARTICIPANT_SELECTION
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+    Error409StaleDraftVersionCollectionActivated:
+      description: Business conflict — STALE_DRAFT_VERSION, COLLECTION_ACTIVATED
+      headers:
+        X-Request-ID:
+          "$ref": "#/components/headers/RequestId"
+        Cache-Control:
+          "$ref": "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - "$ref": "#/components/schemas/Problem"
+            - type: object
+              properties:
+                status:
+                  const: 409
+                code:
+                  type: string
+                  enum:
+                  - STALE_DRAFT_VERSION
+                  - COLLECTION_ACTIVATED
+          examples:
+            stale_draft_version:
+              value:
+                type: https://anvaya.example/problems/stale-draft-version
+                title: Draft changed
+                status: 409
+                code: STALE_DRAFT_VERSION
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: Retrieve and review the current draft.
+            collection_activated:
+              value:
+                type: https://anvaya.example/problems/collection-activated
+                title: Business conflict
+                status: 409
+                code: COLLECTION_ACTIVATED
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+    Error409CollectionActivated:
+      description: Business conflict — COLLECTION_ACTIVATED
+      headers:
+        X-Request-ID:
+          "$ref": "#/components/headers/RequestId"
+        Cache-Control:
+          "$ref": "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - "$ref": "#/components/schemas/Problem"
+            - type: object
+              properties:
+                status:
+                  const: 409
+                code:
+                  type: string
+                  enum:
+                  - COLLECTION_ACTIVATED
+          examples:
+            collection_activated:
+              value:
+                type: https://anvaya.example/problems/collection-activated
+                title: Business conflict
+                status: 409
+                code: COLLECTION_ACTIVATED
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+    Error409StaleDraftVersionRosterChanged:
+      description: Business conflict — STALE_DRAFT_VERSION, ROSTER_CHANGED
+      headers:
+        X-Request-ID:
+          "$ref": "#/components/headers/RequestId"
+        Cache-Control:
+          "$ref": "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - "$ref": "#/components/schemas/Problem"
+            - type: object
+              properties:
+                status:
+                  const: 409
+                code:
+                  type: string
+                  enum:
+                  - STALE_DRAFT_VERSION
+                  - ROSTER_CHANGED
+          examples:
+            stale_draft_version:
+              value:
+                type: https://anvaya.example/problems/stale-draft-version
+                title: Draft changed
+                status: 409
+                code: STALE_DRAFT_VERSION
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: Retrieve and review the current draft.
+            roster_changed:
+              value:
+                type: https://anvaya.example/problems/roster-changed
+                title: Business conflict
+                status: 409
+                code: ROSTER_CHANGED
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+    Error422ValidationFailedEmptyParticipantSelection:
+      description: Validation failed — VALIDATION_FAILED, EMPTY_PARTICIPANT_SELECTION
+      headers:
+        X-Request-ID:
+          "$ref": "#/components/headers/RequestId"
+        Cache-Control:
+          "$ref": "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - "$ref": "#/components/schemas/Problem"
+            - type: object
+              properties:
+                status:
+                  const: 422
+                code:
+                  type: string
+                  enum:
+                  - VALIDATION_FAILED
+                  - EMPTY_PARTICIPANT_SELECTION
+          examples:
+            validation_failed:
+              value:
+                type: https://anvaya.example/problems/validation-failed
+                title: Validation failed
+                status: 422
+                code: VALIDATION_FAILED
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+            empty_participant_selection:
+              value:
+                type: https://anvaya.example/problems/empty-participant-selection
+                title: Validation failed
+                status: 422
+                code: EMPTY_PARTICIPANT_SELECTION
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+    Error409CollectionNotActivated:
+      description: Business conflict — COLLECTION_NOT_ACTIVATED
+      headers:
+        X-Request-ID:
+          "$ref": "#/components/headers/RequestId"
+        Cache-Control:
+          "$ref": "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - "$ref": "#/components/schemas/Problem"
+            - type: object
+              properties:
+                status:
+                  const: 409
+                code:
+                  type: string
+                  enum:
+                  - COLLECTION_NOT_ACTIVATED
+          examples:
+            collection_not_activated:
+              value:
+                type: https://anvaya.example/problems/collection-not-activated
+                title: Business conflict
+                status: 409
+                code: COLLECTION_NOT_ACTIVATED
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+    Error409AlreadyPaidObligationCancelled:
+      description: Business conflict — ALREADY_PAID, OBLIGATION_CANCELLED
+      headers:
+        X-Request-ID:
+          "$ref": "#/components/headers/RequestId"
+        Cache-Control:
+          "$ref": "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - "$ref": "#/components/schemas/Problem"
+            - type: object
+              properties:
+                status:
+                  const: 409
+                code:
+                  type: string
+                  enum:
+                  - ALREADY_PAID
+                  - OBLIGATION_CANCELLED
+          examples:
+            already_paid:
+              value:
+                type: https://anvaya.example/problems/already-paid
+                title: Business conflict
+                status: 409
+                code: ALREADY_PAID
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+            obligation_cancelled:
+              value:
+                type: https://anvaya.example/problems/obligation-cancelled
+                title: Business conflict
+                status: 409
+                code: OBLIGATION_CANCELLED
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+    Error409AlreadyPaidObligationCancelledDuplicateUpiReferenceManualRequestConflict:
+      description: Business conflict — ALREADY_PAID, OBLIGATION_CANCELLED, DUPLICATE_UPI_REFERENCE,
+        MANUAL_REQUEST_CONFLICT
+      headers:
+        X-Request-ID:
+          "$ref": "#/components/headers/RequestId"
+        Cache-Control:
+          "$ref": "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - "$ref": "#/components/schemas/Problem"
+            - type: object
+              properties:
+                status:
+                  const: 409
+                code:
+                  type: string
+                  enum:
+                  - ALREADY_PAID
+                  - OBLIGATION_CANCELLED
+                  - DUPLICATE_UPI_REFERENCE
+                  - MANUAL_REQUEST_CONFLICT
+          examples:
+            already_paid:
+              value:
+                type: https://anvaya.example/problems/already-paid
+                title: Business conflict
+                status: 409
+                code: ALREADY_PAID
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+            obligation_cancelled:
+              value:
+                type: https://anvaya.example/problems/obligation-cancelled
+                title: Business conflict
+                status: 409
+                code: OBLIGATION_CANCELLED
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+            duplicate_upi_reference:
+              value:
+                type: https://anvaya.example/problems/duplicate-upi-reference
+                title: Payment reference already recorded
+                status: 409
+                code: DUPLICATE_UPI_REFERENCE
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: This reference is associated with an active payment.
+            manual_request_conflict:
+              value:
+                type: https://anvaya.example/problems/manual-request-conflict
+                title: Manual request conflict
+                status: 409
+                code: MANUAL_REQUEST_CONFLICT
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: This request identity was already used with different details.
+    Error422ValidationFailedFullAmountRequiredInvalidPaymentFields:
+      description: Validation failed — VALIDATION_FAILED, FULL_AMOUNT_REQUIRED, INVALID_PAYMENT_FIELDS
+      headers:
+        X-Request-ID:
+          "$ref": "#/components/headers/RequestId"
+        Cache-Control:
+          "$ref": "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - "$ref": "#/components/schemas/Problem"
+            - type: object
+              properties:
+                status:
+                  const: 422
+                code:
+                  type: string
+                  enum:
+                  - VALIDATION_FAILED
+                  - FULL_AMOUNT_REQUIRED
+                  - INVALID_PAYMENT_FIELDS
+          examples:
+            validation_failed:
+              value:
+                type: https://anvaya.example/problems/validation-failed
+                title: Validation failed
+                status: 422
+                code: VALIDATION_FAILED
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+            full_amount_required:
+              value:
+                type: https://anvaya.example/problems/full-amount-required
+                title: Full payment required
+                status: 422
+                code: FULL_AMOUNT_REQUIRED
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: Enter the full issued obligation amount.
+            invalid_payment_fields:
+              value:
+                type: https://anvaya.example/problems/invalid-payment-fields
+                title: Validation failed
+                status: 422
+                code: INVALID_PAYMENT_FIELDS
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+    Error409PaymentAlreadyReversedPaymentNotReversible:
+      description: Business conflict — PAYMENT_ALREADY_REVERSED, PAYMENT_NOT_REVERSIBLE
+      headers:
+        X-Request-ID:
+          "$ref": "#/components/headers/RequestId"
+        Cache-Control:
+          "$ref": "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - "$ref": "#/components/schemas/Problem"
+            - type: object
+              properties:
+                status:
+                  const: 409
+                code:
+                  type: string
+                  enum:
+                  - PAYMENT_ALREADY_REVERSED
+                  - PAYMENT_NOT_REVERSIBLE
+          examples:
+            payment_already_reversed:
+              value:
+                type: https://anvaya.example/problems/payment-already-reversed
+                title: Business conflict
+                status: 409
+                code: PAYMENT_ALREADY_REVERSED
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+            payment_not_reversible:
+              value:
+                type: https://anvaya.example/problems/payment-not-reversible
+                title: Business conflict
+                status: 409
+                code: PAYMENT_NOT_REVERSIBLE
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+    Error503TemporaryFailureLinkCredentialUnavailable:
+      description: Temporary failure or uncertain command outcome — TEMPORARY_FAILURE,
+        LINK_CREDENTIAL_UNAVAILABLE
+      headers:
+        X-Request-ID:
+          "$ref": "#/components/headers/RequestId"
+        Cache-Control:
+          "$ref": "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - "$ref": "#/components/schemas/Problem"
+            - type: object
+              properties:
+                status:
+                  const: 503
+                code:
+                  type: string
+                  enum:
+                  - TEMPORARY_FAILURE
+                  - LINK_CREDENTIAL_UNAVAILABLE
+          examples:
+            temporary_failure:
+              value:
+                type: https://anvaya.example/problems/temporary-failure
+                title: Temporary failure or uncertain command outcome
+                status: 503
+                code: TEMPORARY_FAILURE
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+            link_credential_unavailable:
+              value:
+                type: https://anvaya.example/problems/link-credential-unavailable
+                title: Credential unavailable
+                status: 503
+                code: LINK_CREDENTIAL_UNAVAILABLE
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The link cannot currently be recovered.
+    Error409StalePaymentLinkAlreadyPaidObligationCancelled:
+      description: Business conflict — STALE_PAYMENT_LINK, ALREADY_PAID, OBLIGATION_CANCELLED
+      headers:
+        X-Request-ID:
+          "$ref": "#/components/headers/RequestId"
+        Cache-Control:
+          "$ref": "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - "$ref": "#/components/schemas/Problem"
+            - type: object
+              properties:
+                status:
+                  const: 409
+                code:
+                  type: string
+                  enum:
+                  - STALE_PAYMENT_LINK
+                  - ALREADY_PAID
+                  - OBLIGATION_CANCELLED
+          examples:
+            stale_payment_link:
+              value:
+                type: https://anvaya.example/problems/stale-payment-link
+                title: Payment link changed
+                status: 409
+                code: STALE_PAYMENT_LINK
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: Retrieve the current link and review before continuing.
+            already_paid:
+              value:
+                type: https://anvaya.example/problems/already-paid
+                title: Business conflict
+                status: 409
+                code: ALREADY_PAID
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+            obligation_cancelled:
+              value:
+                type: https://anvaya.example/problems/obligation-cancelled
+                title: Business conflict
+                status: 409
+                code: OBLIGATION_CANCELLED
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+    Error503TemporaryFailureCommandOutcomeUnknownLinkCredentialUnavailable:
+      description: Temporary failure or uncertain command outcome — TEMPORARY_FAILURE,
+        COMMAND_OUTCOME_UNKNOWN, LINK_CREDENTIAL_UNAVAILABLE
+      headers:
+        X-Request-ID:
+          "$ref": "#/components/headers/RequestId"
+        Cache-Control:
+          "$ref": "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - "$ref": "#/components/schemas/Problem"
+            - type: object
+              properties:
+                status:
+                  const: 503
+                code:
+                  type: string
+                  enum:
+                  - TEMPORARY_FAILURE
+                  - COMMAND_OUTCOME_UNKNOWN
+                  - LINK_CREDENTIAL_UNAVAILABLE
+          examples:
+            temporary_failure:
+              value:
+                type: https://anvaya.example/problems/temporary-failure
+                title: Temporary failure or uncertain command outcome
+                status: 503
+                code: TEMPORARY_FAILURE
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+            command_outcome_unknown:
+              value:
+                type: https://anvaya.example/problems/command-outcome-unknown
+                title: Command outcome uncertain
+                status: 503
+                code: COMMAND_OUTCOME_UNKNOWN
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: Retrieve current state or use the supported replay contract
+                  before continuing.
+            link_credential_unavailable:
+              value:
+                type: https://anvaya.example/problems/link-credential-unavailable
+                title: Credential unavailable
+                status: 503
+                code: LINK_CREDENTIAL_UNAVAILABLE
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The link cannot currently be recovered.
+    Error409ObligationNotPayablePaymentLinkNotValid:
+      description: Business conflict — OBLIGATION_NOT_PAYABLE, PAYMENT_LINK_NOT_VALID
+      headers:
+        X-Request-ID:
+          "$ref": "#/components/headers/RequestId"
+        Cache-Control:
+          "$ref": "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - "$ref": "#/components/schemas/Problem"
+            - type: object
+              properties:
+                status:
+                  const: 409
+                code:
+                  type: string
+                  enum:
+                  - OBLIGATION_NOT_PAYABLE
+                  - PAYMENT_LINK_NOT_VALID
+          examples:
+            obligation_not_payable:
+              value:
+                type: https://anvaya.example/problems/obligation-not-payable
+                title: Business conflict
+                status: 409
+                code: OBLIGATION_NOT_PAYABLE
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+            payment_link_not_valid:
+              value:
+                type: https://anvaya.example/problems/payment-link-not-valid
+                title: Business conflict
+                status: 409
+                code: PAYMENT_LINK_NOT_VALID
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+    Error409ObligationNotPayablePaymentLinkNotValidStalePaymentLink:
+      description: Business conflict — OBLIGATION_NOT_PAYABLE, PAYMENT_LINK_NOT_VALID,
+        STALE_PAYMENT_LINK
+      headers:
+        X-Request-ID:
+          "$ref": "#/components/headers/RequestId"
+        Cache-Control:
+          "$ref": "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - "$ref": "#/components/schemas/Problem"
+            - type: object
+              properties:
+                status:
+                  const: 409
+                code:
+                  type: string
+                  enum:
+                  - OBLIGATION_NOT_PAYABLE
+                  - PAYMENT_LINK_NOT_VALID
+                  - STALE_PAYMENT_LINK
+          examples:
+            obligation_not_payable:
+              value:
+                type: https://anvaya.example/problems/obligation-not-payable
+                title: Business conflict
+                status: 409
+                code: OBLIGATION_NOT_PAYABLE
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+            payment_link_not_valid:
+              value:
+                type: https://anvaya.example/problems/payment-link-not-valid
+                title: Business conflict
+                status: 409
+                code: PAYMENT_LINK_NOT_VALID
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+            stale_payment_link:
+              value:
+                type: https://anvaya.example/problems/stale-payment-link
+                title: Payment link changed
+                status: 409
+                code: STALE_PAYMENT_LINK
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: Retrieve the current link and review before continuing.
+    Error404InvalidPaymentLink:
+      description: Resource unavailable — INVALID_PAYMENT_LINK
+      headers:
+        X-Request-ID:
+          "$ref": "#/components/headers/RequestId"
+        Cache-Control:
+          "$ref": "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - "$ref": "#/components/schemas/Problem"
+            - type: object
+              properties:
+                status:
+                  const: 404
+                code:
+                  type: string
+                  enum:
+                  - INVALID_PAYMENT_LINK
+          examples:
+            invalid_payment_link:
+              value:
+                type: https://anvaya.example/problems/invalid-payment-link
+                title: Payment link unavailable
+                status: 404
+                code: INVALID_PAYMENT_LINK
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: This payment link is invalid or no longer available.
+    Error409AlreadyPaidObligationCancelledAttemptStateChanged:
+      description: Business conflict — ALREADY_PAID, OBLIGATION_CANCELLED, ATTEMPT_STATE_CHANGED
+      headers:
+        X-Request-ID:
+          "$ref": "#/components/headers/RequestId"
+        Cache-Control:
+          "$ref": "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - "$ref": "#/components/schemas/Problem"
+            - type: object
+              properties:
+                status:
+                  const: 409
+                code:
+                  type: string
+                  enum:
+                  - ALREADY_PAID
+                  - OBLIGATION_CANCELLED
+                  - ATTEMPT_STATE_CHANGED
+          examples:
+            already_paid:
+              value:
+                type: https://anvaya.example/problems/already-paid
+                title: Business conflict
+                status: 409
+                code: ALREADY_PAID
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+            obligation_cancelled:
+              value:
+                type: https://anvaya.example/problems/obligation-cancelled
+                title: Business conflict
+                status: 409
+                code: OBLIGATION_CANCELLED
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: The request could not be completed.
+            attempt_state_changed:
+              value:
+                type: https://anvaya.example/problems/attempt-state-changed
+                title: Attempt state changed
+                status: 409
+                code: ATTEMPT_STATE_CHANGED
+                requestId: ca865a94-b4b3-4103-8847-c280807b9478
+                detail: Retrieve the current request before retrying.
