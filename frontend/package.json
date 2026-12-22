@@ -14,7 +14,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "preview": "vite preview --host 127.0.0.1 --strictPort",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "validate:api": "node scripts/validate-api.mjs"
   },
   "dependencies": {
     "react": "19.3.1",
@@ -23,10 +24,13 @@
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "@playwright/test": "1.66.1",
+    "@redocly/ajv": "8.18.3",
+    "@redocly/openapi-core": "2.12.0",
     "@types/node": "24.19.5",
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.1",
+    "ajv-formats": "2.1.1",
     "eslint": "10.17.0",
     "typescript": "6.0.3",
     "typescript-eslint": "8.77.0",

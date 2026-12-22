@@ -20,3 +20,18 @@ h1 { font-family: Georgia, serif; font-weight: 400; font-size: clamp(2.4rem, 7vw
 p { color: #435850; font-size: clamp(1rem, 2vw, 1.25rem); line-height: 1.65; max-width: 35rem; }
 .status { font-size: .875rem; margin-top: 2.5rem; border-top: 1px solid #d8ded7; padding-top: 1rem; }
 footer { border-top: 1px solid #d8ded7; font-size: .875rem; color: #435850; }
+:root { --surface: #fff; --border: #c2cdc5; --accent: #245c48; --danger: #9c2929; --space: 1rem; }
+:where(button, input, a):focus-visible { outline: 3px solid #a04e29; outline-offset: 4px; }
+button, input { font: inherit; border-radius: .4rem; min-height: 44px; }
+button { cursor: pointer; background: var(--accent); color: white; border: 1px solid var(--accent); padding: .65rem 1rem; font-weight: 600; }
+button:disabled { opacity: .65; cursor: default; }
+.field { display: grid; gap: .4rem; margin-bottom: var(--space); }
+.field label { font-weight: 600; }
+.field input { width: 100%; border: 1px solid var(--border); background: var(--surface); color: inherit; padding: .65rem .8rem; }
+.field input[aria-invalid="true"] { border: 2px solid var(--danger); }
+.field-error, .error-state { color: var(--danger); }
+.card, .error-state { padding: var(--space); background: var(--surface); border: 1px solid var(--border); border-radius: .6rem; }
+.card h2 { margin-top: 0; }
+.table-scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; text-align: left; }
+th, td { padding: .75rem; border-bottom: 1px solid var(--border); }

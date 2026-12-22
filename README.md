@@ -70,6 +70,7 @@ Open [http://127.0.0.1:5173](http://127.0.0.1:5173). The Vite server proxies `/a
 
 # Frontend (from frontend/)
 npm ci
+npm run validate:api
 npm run lint
 npm run typecheck
 npm run build
@@ -90,6 +91,14 @@ java -jar target/anvaya-0.1.0-SNAPSHOT.jar --spring.profiles.active=local
 ```
 
 Open [http://127.0.0.1:8080](http://127.0.0.1:8080). With the packaged server running, `ANVAYA_LIVE_TEST=1 ANVAYA_PACKAGED_TEST=1 npm --prefix frontend run test:e2e` (from root) also verifies assets load under CSP. `-Pwith-frontend` includes `frontend/dist` in the jar's static resources. Run `./mvnw -B -ntp -Pwith-frontend clean verify` for the CI-equivalent backend gate. Hosted CI runs only after GitHub receives changes; this task does not push or deploy.
+
+If an existing local application occupies the default ports, run the packaged server with `--server.port=18080 --management.server.port=18081`. The browser suite can use a separate Vite port with `ANVAYA_LOCAL_API_PORT=18080 ANVAYA_LOCAL_MANAGEMENT_PORT=18081 ANVAYA_LOCAL_UI_PORT=15173 ANVAYA_LIVE_TEST=1 ANVAYA_PACKAGED_TEST=1 npm --prefix frontend run test:e2e`. All listeners remain loopback-only.
+
+### HTTP and UI conventions
+
+Run `npm run validate:api` from `frontend/` to lint the approved OpenAPI 3.1 contract, resolve references, validate schema examples using JSON Schema 2020-12, and compare all operation IDs and routes to [the operation manifest](frontend/scripts/api-operations.json). Mark an operation implemented when its production MVC mapping exists. The backend context test compares actual mappings to the manifest. IMP-003 has zero product operations.
+
+Use explicit string DTO fields for IDs, versions, paise and unbounded counts. Convert with `ApiValues` at the boundary and map invalid parsed values to `ApiInputException.invalidField`; use `malformed` for rejected query/path syntax. The strict JSON configuration rejects incompatible types before DTO validation. API responses use the configurable `anvaya.http.problem-type-base` URI prefix, server-generated correlation IDs and no-store caching. Keep entity mappings internal. The frontend `precision.ts` uses BigInt and exact decimal strings; use `collectorClient` with a response decoder, an in-memory CSRF provider and an optional expiry callback. UI primitives are in `ui.tsx`. Guest authorization remains a separate later slice.
 
 ## Configuration and limitations
 

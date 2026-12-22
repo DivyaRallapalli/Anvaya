@@ -1,0 +1,230 @@
+[
+  {
+    "id": "getCsrf",
+    "method": "GET",
+    "path": "/api/v1/auth/csrf",
+    "implemented": false
+  },
+  {
+    "id": "register",
+    "method": "POST",
+    "path": "/api/v1/auth/register",
+    "implemented": false
+  },
+  {
+    "id": "signIn",
+    "method": "POST",
+    "path": "/api/v1/auth/sign-in",
+    "implemented": false
+  },
+  {
+    "id": "signOut",
+    "method": "POST",
+    "path": "/api/v1/auth/sign-out",
+    "implemented": false
+  },
+  {
+    "id": "getMe",
+    "method": "GET",
+    "path": "/api/v1/auth/me",
+    "implemented": false
+  },
+  {
+    "id": "createParticipant",
+    "method": "POST",
+    "path": "/api/v1/participants",
+    "implemented": false
+  },
+  {
+    "id": "listParticipants",
+    "method": "GET",
+    "path": "/api/v1/participants",
+    "implemented": false
+  },
+  {
+    "id": "getParticipant",
+    "method": "GET",
+    "path": "/api/v1/participants/{p}",
+    "implemented": false
+  },
+  {
+    "id": "updateParticipant",
+    "method": "PUT",
+    "path": "/api/v1/participants/{p}",
+    "implemented": false
+  },
+  {
+    "id": "createGroup",
+    "method": "POST",
+    "path": "/api/v1/groups",
+    "implemented": false
+  },
+  {
+    "id": "listGroups",
+    "method": "GET",
+    "path": "/api/v1/groups",
+    "implemented": false
+  },
+  {
+    "id": "getGroup",
+    "method": "GET",
+    "path": "/api/v1/groups/{g}",
+    "implemented": false
+  },
+  {
+    "id": "listMembers",
+    "method": "GET",
+    "path": "/api/v1/groups/{g}/members",
+    "implemented": false
+  },
+  {
+    "id": "addMember",
+    "method": "PUT",
+    "path": "/api/v1/groups/{g}/members/{p}",
+    "implemented": false
+  },
+  {
+    "id": "removeMember",
+    "method": "DELETE",
+    "path": "/api/v1/groups/{g}/members/{p}",
+    "implemented": false
+  },
+  {
+    "id": "createCollection",
+    "method": "POST",
+    "path": "/api/v1/collections",
+    "implemented": false
+  },
+  {
+    "id": "listCollections",
+    "method": "GET",
+    "path": "/api/v1/collections",
+    "implemented": false
+  },
+  {
+    "id": "editDraft",
+    "method": "PUT",
+    "path": "/api/v1/collections/{c}/draft",
+    "implemented": false
+  },
+  {
+    "id": "previewCollection",
+    "method": "GET",
+    "path": "/api/v1/collections/{c}/preview",
+    "implemented": false
+  },
+  {
+    "id": "activateCollection",
+    "method": "POST",
+    "path": "/api/v1/collections/{c}/activate",
+    "implemented": false
+  },
+  {
+    "id": "getCollection",
+    "method": "GET",
+    "path": "/api/v1/collections/{c}",
+    "implemented": false
+  },
+  {
+    "id": "listObligations",
+    "method": "GET",
+    "path": "/api/v1/collections/{c}/obligations",
+    "implemented": false
+  },
+  {
+    "id": "getObligation",
+    "method": "GET",
+    "path": "/api/v1/obligations/{o}",
+    "implemented": false
+  },
+  {
+    "id": "cancelObligation",
+    "method": "POST",
+    "path": "/api/v1/obligations/{o}/cancel",
+    "implemented": false
+  },
+  {
+    "id": "getReconciliation",
+    "method": "GET",
+    "path": "/api/v1/collections/{c}/reconciliation",
+    "implemented": false
+  },
+  {
+    "id": "confirmManualPayment",
+    "method": "POST",
+    "path": "/api/v1/obligations/{o}/manual-payments",
+    "implemented": false
+  },
+  {
+    "id": "reverseManualPayment",
+    "method": "POST",
+    "path": "/api/v1/obligations/{o}/payments/{p}/reverse",
+    "implemented": false
+  },
+  {
+    "id": "listPayments",
+    "method": "GET",
+    "path": "/api/v1/obligations/{o}/payments",
+    "implemented": false
+  },
+  {
+    "id": "getPayment",
+    "method": "GET",
+    "path": "/api/v1/obligations/{o}/payments/{p}",
+    "implemented": false
+  },
+  {
+    "id": "listAttempts",
+    "method": "GET",
+    "path": "/api/v1/obligations/{o}/attempts",
+    "implemented": false
+  },
+  {
+    "id": "listDeliveries",
+    "method": "GET",
+    "path": "/api/v1/obligations/{o}/attempts/{a}/deliveries",
+    "implemented": false
+  },
+  {
+    "id": "getPaymentLink",
+    "method": "GET",
+    "path": "/api/v1/obligations/{o}/payment-link",
+    "implemented": false
+  },
+  {
+    "id": "revokePaymentLink",
+    "method": "POST",
+    "path": "/api/v1/obligations/{o}/payment-links/{l}/revoke",
+    "implemented": false
+  },
+  {
+    "id": "regeneratePaymentLink",
+    "method": "POST",
+    "path": "/api/v1/obligations/{o}/payment-links/{l}/regenerate",
+    "implemented": false
+  },
+  {
+    "id": "prepareReminder",
+    "method": "POST",
+    "path": "/api/v1/obligations/{o}/reminder/prepare",
+    "implemented": false
+  },
+  {
+    "id": "authorizeReminderCopy",
+    "method": "POST",
+    "path": "/api/v1/obligations/{o}/reminder/authorize-copy",
+    "implemented": false
+  },
+  {
+    "id": "getGuestPaymentRequest",
+    "method": "GET",
+    "path": "/api/v1/guest/payment-request",
+    "implemented": false
+  },
+  {
+    "id": "initiateGuestAttempt",
+    "method": "POST",
+    "path": "/api/v1/guest/payment-request/attempts",
+    "implemented": false
+  }
+]
