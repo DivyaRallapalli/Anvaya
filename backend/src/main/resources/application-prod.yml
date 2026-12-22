@@ -1,0 +1,9 @@
+spring:
+  liquibase:
+    user: ${ANVAYA_MIGRATION_USER}
+    password: ${ANVAYA_MIGRATION_PASSWORD}
+server:
+  servlet:
+    session:
+      cookie:
+        secure: true

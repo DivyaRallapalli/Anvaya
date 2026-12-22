@@ -1,0 +1,14 @@
+spring:
+  datasource:
+    url: ${ANVAYA_DB_URL:jdbc:postgresql://127.0.0.1:5432/anvaya}
+    username: ${ANVAYA_DB_USER:anvaya}
+    password: ${ANVAYA_DB_PASSWORD:local-dev-only}
+  liquibase:
+    user: ${ANVAYA_MIGRATION_USER:${ANVAYA_DB_USER:anvaya}}
+    password: ${ANVAYA_MIGRATION_PASSWORD:${ANVAYA_DB_PASSWORD:local-dev-only}}
+server:
+  address: 127.0.0.1
+  servlet:
+    session:
+      cookie:
+        secure: false

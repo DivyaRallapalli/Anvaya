@@ -1,0 +1,61 @@
+name: Verify
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
+        with:
+          distribution: temurin
+          java-version: '21.0.13+100000002.0.LTS' # Temurin 21.0.13.1+2, Adoptium SemVer
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version-file: frontend/.node-version
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: docker/setup-compose-action@364cc21a5de5b1ee4a7f5f9d3fa374ce0ccde746 # v1.2.0
+        with:
+          version: v2.40.3
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: |
+          npm install --global npm@11.19.0
+          npm ci
+      - name: Lint, type-check and build frontend
+        working-directory: frontend
+        run: |
+          npm run lint
+          npm run typecheck
+          npm run build
+      - name: Compile, test, package static assets and run PostgreSQL integration tests
+        working-directory: backend
+        run: ./mvnw -B -ntp -Pwith-frontend clean verify
+      - name: Install Playwright Chromium
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+      - name: Verify local integration and browser smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker compose up -d --wait postgres
+          trap 'docker compose down' EXIT
+          java -jar backend/target/anvaya-0.1.0-SNAPSHOT.jar --spring.profiles.active=local > /tmp/anvaya-ci.log 2>&1 &
+          backend_pid=$!
+          trap 'kill "$backend_pid" 2>/dev/null || true; docker compose down' EXIT
+          for attempt in {1..60}; do
+            if curl --fail --silent http://127.0.0.1:8081/actuator/health > /dev/null; then break; fi
+            sleep 2
+          done
+          curl --fail --silent http://127.0.0.1:8081/actuator/health > /dev/null
+          curl --fail --silent http://127.0.0.1:8080/ | grep -q '<title>Anvaya</title>'
+          ANVAYA_LIVE_TEST=1 ANVAYA_PACKAGED_TEST=1 npm --prefix frontend run test:e2e

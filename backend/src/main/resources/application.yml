@@ -1,0 +1,44 @@
+spring:
+  application:
+    name: anvaya
+  datasource:
+    url: ${ANVAYA_DB_URL}
+    username: ${ANVAYA_DB_USER}
+    password: ${ANVAYA_DB_PASSWORD}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: none
+  liquibase:
+    change-log: classpath:db/changelog/db.changelog-master.yaml
+    user: ${ANVAYA_MIGRATION_USER:${ANVAYA_DB_USER}}
+    password: ${ANVAYA_MIGRATION_PASSWORD:${ANVAYA_DB_PASSWORD}}
+server:
+  error:
+    include-message: never
+    include-stacktrace: never
+    include-binding-errors: never
+  servlet:
+    session:
+      cookie:
+        http-only: true
+        same-site: lax
+        secure: true
+management:
+  server:
+    address: 127.0.0.1
+    port: 8081
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+      show-components: never
+logging:
+  structured:
+    format:
+      console: ecs
+  level:
+    root: INFO

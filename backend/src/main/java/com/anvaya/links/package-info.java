@@ -1,0 +1,2 @@
+/** Business capability: links. Public interfaces belong in api; implementation in internal. */
+package com.anvaya.links;

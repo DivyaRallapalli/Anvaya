@@ -1,0 +1,6 @@
+# Integration tests inject isolated Testcontainers connection properties.
+server:
+  port: 0
+management:
+  server:
+    port: 0
