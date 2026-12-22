@@ -1,51 +1,452 @@
 package com.anvaya;
 
+import liquibase.integration.spring.SpringLiquibase;
 import org.junit.jupiter.api.Test;
-import org.springframework.test.context.ActiveProfiles;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.boot.test.web.server.LocalManagementPort;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.utility.MountableFile;
+
+import org.postgresql.util.PSQLException;
+import org.springframework.dao.DataAccessException;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
+
+import java.sql.Connection;
+import java.util.List;
+import java.util.UUID;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowableOfType;
 
 @Testcontainers
 @ActiveProfiles("test")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class PostgreSqlIT {
+    static final String MIGRATION = "test_migration";
+    static final String RUNTIME = "test_runtime";
+    static final String MIGRATION_PASSWORD = "fictional-migration";
+    static final String RUNTIME_PASSWORD = "fictional-runtime";
+    static final String MASTER = "classpath:db/changelog/db.changelog-master.yaml";
+    static final List<String> DOMAIN = List.of("collector", "participant", "participant_group", "group_membership",
+            "collection_cycle", "cycle_selection", "payment_obligation", "payment_link", "payment_attempt",
+            "payment_record", "result_delivery", "simulation_work");
+
     @Container
-    static final PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17.12-bookworm");
+    static final PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17.12-bookworm")
+            .withEnv("ANVAYA_MIGRATION_USER", MIGRATION)
+            .withEnv("ANVAYA_MIGRATION_PASSWORD", MIGRATION_PASSWORD)
+            .withEnv("ANVAYA_RUNTIME_USER", RUNTIME)
+            .withEnv("ANVAYA_RUNTIME_PASSWORD", RUNTIME_PASSWORD)
+            .withCopyFileToContainer(MountableFile.forHostPath("../database/provision-local.sql"), "/tmp/provision.sql");
 
     @DynamicPropertySource
-    static void database(DynamicPropertyRegistry registry) {
+    static void database(DynamicPropertyRegistry registry) throws Exception {
+        provision(postgres.getDatabaseName());
         registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.liquibase.user", postgres::getUsername);
-        registry.add("spring.liquibase.password", postgres::getPassword);
+        registry.add("spring.datasource.username", () -> RUNTIME);
+        registry.add("spring.datasource.password", () -> RUNTIME_PASSWORD);
+        registry.add("spring.liquibase.user", () -> MIGRATION);
+        registry.add("spring.liquibase.password", () -> MIGRATION_PASSWORD);
     }
 
-    @Autowired
-    JdbcTemplate jdbc;
-    @Autowired
-    TestRestTemplate rest;
-    @LocalManagementPort
-    int managementPort;
+    static void provision(String database) throws Exception {
+        var result = postgres.execInContainer("psql", "-X", "-U", postgres.getUsername(), "-d", database, "-f", "/tmp/provision.sql");
+        assertThat(result.getExitCode()).as("local role provisioning").isZero();
+    }
+
+    static DriverManagerDataSource source(String database, String user, String password) {
+        return new DriverManagerDataSource("jdbc:postgresql://" + postgres.getHost() + ":" + postgres.getMappedPort(5432) + "/" + database, user, password);
+    }
+
+    static void migrate(DriverManagerDataSource source, String changelog) throws Exception {
+        var liquibase = new SpringLiquibase();
+        liquibase.setDataSource(source);
+        liquibase.setChangeLog(changelog);
+        liquibase.afterPropertiesSet();
+    }
+
+    static JdbcTemplate migrationJdbc(String database) {
+        return new JdbcTemplate(source(database, MIGRATION, MIGRATION_PASSWORD));
+    }
+
+    @Autowired JdbcTemplate jdbc;
+    @Autowired TestRestTemplate rest;
+    @LocalManagementPort int managementPort;
 
     @Test
-    void fullContextConnectsAndLiquibaseCreatesOnlyMetadata() {
-        assertThat(jdbc.queryForObject("select 1", Integer.class)).isEqualTo(1);
-        assertThat(jdbc.queryForList("select tablename from pg_tables where schemaname = 'public'", String.class))
-                .containsExactlyInAnyOrder("databasechangelog", "databasechangeloglock");
-        assertThat(jdbc.queryForObject("select count(*) from databasechangelog", Integer.class)).isZero();
+    void freshMigrationAndRestrictedRuntimeContext() {
+        assertThat(jdbc.queryForObject("select current_user", String.class)).isEqualTo(RUNTIME);
+        assertThat(jdbc.queryForObject("show server_version_num", String.class)).isEqualTo("170012");
+        assertSchema(migrationJdbc(postgres.getDatabaseName()));
         var response = rest.getForEntity("http://127.0.0.1:" + managementPort + "/actuator/health", String.class);
         assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
         assertThat(response.getBody()).contains("\"status\":\"UP\"");
+    }
+
+    @Test
+    void repeatMigrationPreservesHistoryAndReleasesLock() throws Exception {
+        var migration = migrationJdbc(postgres.getDatabaseName());
+        var before = history(migration);
+        migrate(source(postgres.getDatabaseName(), MIGRATION, MIGRATION_PASSWORD), MASTER);
+        assertThat(history(migration)).isEqualTo(before);
+        assertSchema(migration);
+    }
+
+    @Test
+    void upgradesRealMetadataOnlyBaselineAndReapplies() throws Exception {
+        String database = "imp001_baseline";
+        var admin = source(postgres.getDatabaseName(), postgres.getUsername(), postgres.getPassword());
+        new JdbcTemplate(admin).execute("CREATE DATABASE " + database);
+        var baseline = source(database, postgres.getUsername(), postgres.getPassword());
+        migrate(baseline, "classpath:db/imp001-baseline.yaml");
+        var baselineJdbc = new JdbcTemplate(baseline);
+        assertThat(baselineJdbc.queryForList("select tablename from pg_tables where schemaname='public'", String.class))
+                .containsExactlyInAnyOrder("databasechangelog", "databasechangeloglock");
+        assertThat(history(baselineJdbc)).isEmpty();
+        provision(database);
+        var migration = source(database, MIGRATION, MIGRATION_PASSWORD);
+        migrate(migration, MASTER);
+        var upgraded = new JdbcTemplate(migration);
+        assertSchema(upgraded);
+        var before = history(upgraded);
+        provision(database);
+        migrate(migration, MASTER);
+        assertThat(history(upgraded)).isEqualTo(before);
+        assertThat(new JdbcTemplate(source(database, RUNTIME, RUNTIME_PASSWORD)).queryForObject("select count(*) from collector", Integer.class)).isZero();
+    }
+
+    private static List<Map<String, Object>> history(JdbcTemplate db) {
+        return db.queryForList("select id, author, filename, dateexecuted, orderexecuted, md5sum from databasechangelog order by orderexecuted");
+    }
+
+    private static void assertSchema(JdbcTemplate db) {
+        assertThat(db.queryForList("select tablename from pg_tables where schemaname='public'", String.class))
+                .containsExactlyInAnyOrderElementsOf(java.util.stream.Stream.concat(DOMAIN.stream(), java.util.stream.Stream.of("databasechangelog", "databasechangeloglock")).toList());
+        assertThat(history(db)).hasSize(11);
+        assertThat(db.queryForObject("select locked from databasechangeloglock", Boolean.class)).isFalse();
+        assertThat(db.queryForList("select distinct tableowner from pg_tables where schemaname='public'", String.class)).containsExactly(MIGRATION);
+    }
+
+    @Test
+    void catalogHasApprovedColumnsAndIdentityTypes() {
+        var migration = migrationJdbc(postgres.getDatabaseName());
+        Map<String, String> columns = Map.ofEntries(
+                Map.entry("collector", "id:i email:t display_name:t password_hash:t created_at:z updated_at:z"),
+                Map.entry("participant", "id:i collector_id:b name:t contact_phone:t? contact_email:t? created_at:z updated_at:z"),
+                Map.entry("participant_group", "id:i collector_id:b name:t created_at:z updated_at:z"),
+                Map.entry("group_membership", "collector_id:b group_id:b participant_id:b joined_at:z"),
+                Map.entry("collection_cycle", "id:i collector_id:b group_id:b title:t amount_paise:b due_date:d draft_version:b activated_at:z? created_at:z updated_at:z"),
+                Map.entry("cycle_selection", "collector_id:b cycle_id:b participant_id:b selected_at:z"),
+                Map.entry("payment_obligation", "id:i collector_id:b cycle_id:b participant_id:b participant_name_at_issue:t issued_at:z cancelled_at:z? cancelled_by:b? cancellation_reason:t?"),
+                Map.entry("payment_link", "id:i collector_id:b obligation_id:b token_digest:x token_ciphertext:x? encryption_key_id:t? previous_link_id:b? issued_at:z revoked_at:z? revoked_by:b?"),
+                Map.entry("payment_attempt", "id:i collector_id:b obligation_id:b initiating_link_id:b attempt_number:n status:t initiated_at:z deadline_at:z resolved_at:z? failure_reason:t?"),
+                Map.entry("payment_record", "id:i collector_id:b obligation_id:b channel:t amount_paise:b attempt_id:b? simulated_reference:u? manual_request_id:u? external_upi_reference:t? payment_date:d? recorded_by:b? recorded_at:z reversed_at:z? reversed_by:b? reversal_reason:t?"),
+                Map.entry("result_delivery", "id:i collector_id:b attempt_id:b result_id:u received_outcome:t classification:t disposition:t reason_code:t? received_at:z processed_at:z"),
+                Map.entry("simulation_work", "id:i collector_id:b attempt_id:b result_id:u planned_outcome:t state:t available_at:z claim_token:u? lease_until:z? claim_count:n last_error_code:t? last_error_at:z? completed_at:z? exhausted_at:z? created_at:z updated_at:z"));
+        columns.forEach((table, expected) -> assertThat(migration.queryForList("""
+                select column_name || ':' || case when identity_generation='ALWAYS' then 'i'
+                    when data_type='bigint' then 'b' when data_type='integer' then 'n'
+                    when data_type='text' then 't' when data_type='timestamp with time zone' then 'z'
+                    when data_type='date' then 'd' when data_type='uuid' then 'u' when data_type='bytea' then 'x'
+                    else data_type end || case when is_nullable='YES' then '?' else '' end
+                from information_schema.columns where table_schema='public' and table_name=? order by ordinal_position
+                """, String.class, table)).as(table).containsExactly(expected.split(" ")));
+        assertThat(migration.queryForList("select table_name || '.' || column_name from information_schema.columns where table_schema='public' and collation_name='C'", String.class))
+                .containsExactlyInAnyOrder("collector.email", "payment_record.external_upi_reference");
+        assertThat(migration.queryForList("select indexname from pg_indexes where schemaname='public' and indexdef like '% WHERE %'", String.class))
+                .containsExactlyInAnyOrder("ix_cycle_activated_due", "ix_obligation_cancelled_by", "uq_current_link", "uq_initial_link", "uq_link_successor", "ix_link_revoked_by", "uq_pending_attempt", "ix_attempt_pending_deadline", "uq_active_payment", "uq_active_upi_reference", "uq_manual_request", "ix_payment_recorded_by", "ix_payment_reversed_by", "ix_work_ready", "ix_work_claimed");
+        assertThat(migration.queryForList("select table_name || '.' || column_name from information_schema.columns where table_schema='public' and column_default='clock_timestamp()'", String.class))
+                .containsExactlyInAnyOrder("collector.created_at", "collector.updated_at", "participant.created_at", "participant.updated_at",
+                        "participant_group.created_at", "participant_group.updated_at", "group_membership.joined_at", "collection_cycle.created_at",
+                        "collection_cycle.updated_at", "cycle_selection.selected_at", "simulation_work.created_at", "simulation_work.updated_at");
+        assertThat(migration.queryForList("select indexname from pg_indexes where schemaname='public' and indexname like 'ix_%'", String.class))
+                .containsExactlyInAnyOrder("ix_membership_participant", "ix_cycle_group", "ix_cycle_created", "ix_cycle_activated_due",
+                        "ix_selection_participant", "ix_obligation_participant", "ix_obligation_cancelled_by", "ix_link_history", "ix_link_revoked_by",
+                        "ix_attempt_pending_deadline", "ix_attempt_link", "ix_payment_history", "ix_payment_recorded_by", "ix_payment_reversed_by",
+                        "ix_delivery_history", "ix_delivery_classification", "ix_delivery_result", "ix_work_ready", "ix_work_claimed");
+        assertThat(migration.queryForObject("select count(*) from pg_trigger where tgname='trg_activated_cycle_immutable' and not tgisinternal", Integer.class)).isEqualTo(1);
+    }
+    // All integrity tests use independent transactions and roll back their fictional fixtures.
+    private static final class Fixture implements AutoCloseable {
+        final Connection connection;
+        final JdbcTemplate db;
+        final long owner, other, participant, foreignParticipant, group, foreignGroup, cycle, obligation, second, foreignObligation, link, foreignLink;
+
+        Fixture(String user, String password) throws Exception {
+            connection = source(postgres.getDatabaseName(), user, password).getConnection();
+            connection.setAutoCommit(false);
+            db = new JdbcTemplate(new SingleConnectionDataSource(connection, true));
+            owner = collector();
+            other = collector();
+            participant = id("insert into participant(collector_id,name) values (?, 'Fixture participant') returning id", owner);
+            foreignParticipant = id("insert into participant(collector_id,name) values (?, 'Other participant') returning id", other);
+            group = id("insert into participant_group(collector_id,name) values (?, 'Fixture group') returning id", owner);
+            foreignGroup = id("insert into participant_group(collector_id,name) values (?, 'Other group') returning id", other);
+            cycle = cycle(owner, group);
+            long secondParticipant = id("insert into participant(collector_id,name) values (?, 'Second participant') returning id", owner);
+            obligation = obligation(owner, cycle, participant);
+            second = obligation(owner, cycle, secondParticipant);
+            foreignObligation = obligation(other, cycle(other, foreignGroup), foreignParticipant);
+            link = link(owner, obligation, null);
+            foreignLink = link(other, foreignObligation, null);
+        }
+
+        long id(String sql, Object... args) { return db.queryForObject(sql, Long.class, args); }
+        long collector() {
+            return id("insert into collector(email,display_name,password_hash) values (?, 'Fixture collector', 'fictional hash') returning id", UUID.randomUUID() + "@example.invalid");
+        }
+        long cycle(long owner, long group) {
+            return id("insert into collection_cycle(collector_id,group_id,title,amount_paise,due_date) values (?,?,'Fixture cycle',100,date '2026-12-20') returning id", owner, group);
+        }
+        long obligation(long owner, long cycle, long participant) {
+            db.update("insert into cycle_selection(collector_id,cycle_id,participant_id) values (?,?,?)", owner, cycle, participant);
+            return id("insert into payment_obligation(collector_id,cycle_id,participant_id,participant_name_at_issue,issued_at) values (?,?,?,'Issued name',now()) returning id", owner, cycle, participant);
+        }
+        long link(long owner, long obligation, Long previous) {
+            return id("insert into payment_link(collector_id,obligation_id,token_digest,token_ciphertext,encryption_key_id,previous_link_id,issued_at) values (?,?,sha256(uuid_send(gen_random_uuid())),decode('01','hex'),'fixture-key',?,now()) returning id", owner, obligation, previous);
+        }
+        long attempt(long owner, long obligation, long link, int number) {
+            return id("insert into payment_attempt(collector_id,obligation_id,initiating_link_id,attempt_number,initiated_at,deadline_at) values (?,?,?,?,now(),now()+interval '5 minutes') returning id", owner, obligation, link, number);
+        }
+        long manual(long owner, long obligation, UUID request, String reference) {
+            return id("insert into payment_record(collector_id,obligation_id,channel,amount_paise,manual_request_id,external_upi_reference,payment_date,recorded_by,recorded_at) values (?,?,'MANUAL_UPI',100,?,?,date '2026-12-20',?,now()) returning id", owner, obligation, request, reference, owner);
+        }
+        void reject(String state, String constraint, String sql, Object... args) throws Exception {
+            var savepoint = connection.setSavepoint();
+            try {
+                var error = catchThrowableOfType(() -> db.update(sql, args), DataAccessException.class);
+                assertThat(error).as(constraint).isNotNull();
+                assertThat(error.getMostSpecificCause()).isInstanceOf(PSQLException.class);
+                var pgError = (PSQLException) error.getMostSpecificCause();
+                assertThat(pgError.getSQLState()).as(constraint).isEqualTo(state);
+                if (constraint != null) assertThat(pgError.getServerErrorMessage().getConstraint()).isEqualTo(constraint);
+            } finally {
+                connection.rollback(savepoint);
+                connection.releaseSavepoint(savepoint);
+            }
+        }
+        @Override public void close() throws Exception {
+            connection.rollback();
+            connection.close();
+        }
+    }
+
+    private Fixture fixture() throws Exception { return new Fixture(MIGRATION, MIGRATION_PASSWORD); }
+
+    @Test
+    void db001CanonicalIdentityUniquenessAndRequiredText() throws Exception {
+        try (var f = fixture()) {
+            f.reject("23505", "uq_collector_email", "insert into collector(email,display_name,password_hash) select email,'Duplicate','fictional hash' from collector where id=?", f.owner);
+            f.reject("23514", "ck_collector_display_name", "update collector set display_name=chr(160) where id=?", f.owner);
+            f.reject("23514", "ck_participant_phone", "update participant set contact_phone=chr(12288) where id=?", f.participant);
+            f.reject("23514", "ck_group_name", "update participant_group set name=chr(9) where id=?", f.group);
+            f.reject("23503", null, "delete from collector where id=?", f.owner);
+        }
+    }
+
+    @Test
+    void db002And032MembershipAndOwnerAssociations() throws Exception {
+        try (var f = fixture()) {
+            f.db.update("insert into group_membership(collector_id,group_id,participant_id) values (?,?,?)", f.owner, f.group, f.participant);
+            f.reject("23505", "group_membership_pkey", "insert into group_membership(collector_id,group_id,participant_id) values (?,?,?)", f.owner, f.group, f.participant);
+            long anotherGroup = f.id("insert into participant_group(collector_id,name) values (?,'Another') returning id", f.owner);
+            f.db.update("insert into group_membership(collector_id,group_id,participant_id) values (?,?,?)", f.owner, anotherGroup, f.participant);
+            f.reject("23503", "fk_membership_participant", "insert into group_membership(collector_id,group_id,participant_id) values (?,?,?)", f.owner, f.group, f.foreignParticipant);
+            f.reject("23503", "fk_membership_group", "insert into group_membership(collector_id,group_id,participant_id) values (?,?,?)", f.owner, f.foreignGroup, f.participant);
+            f.reject("23503", "fk_cycle_group", "update collection_cycle set group_id=? where id=?", f.foreignGroup, f.cycle);
+            f.reject("23503", "fk_selection_participant", "insert into cycle_selection(collector_id,cycle_id,participant_id) values (?,?,?)", f.owner, f.cycle, f.foreignParticipant);
+            f.reject("23503", "fk_obligation_selection", "update payment_obligation set participant_id=? where id=?", f.foreignParticipant, f.obligation);
+            f.reject("23505", "uq_obligation_selection", "insert into payment_obligation(collector_id,cycle_id,participant_id,participant_name_at_issue,issued_at) values (?,?,?,'Duplicate',now())", f.owner, f.cycle, f.participant);
+            f.reject("23503", "fk_link_obligation", "update payment_link set collector_id=? where id=?", f.other, f.link);
+            f.reject("23503", "fk_attempt_link", "insert into payment_attempt(collector_id,obligation_id,initiating_link_id,attempt_number,initiated_at,deadline_at) values (?,?,?,1,now(),now()+interval '5 minutes')", f.owner, f.obligation, f.foreignLink);
+            long foreignAttempt = f.attempt(f.other, f.foreignObligation, f.foreignLink, 1);
+            f.reject("23503", "fk_payment_attempt", "insert into payment_record(collector_id,obligation_id,channel,amount_paise,attempt_id,simulated_reference,recorded_at) values (?,?,'SIMULATED',100,?,gen_random_uuid(),now())", f.owner, f.obligation, foreignAttempt);
+            f.reject("23503", "fk_work_attempt", "insert into simulation_work(collector_id,attempt_id,result_id,planned_outcome,available_at) values (?,?,gen_random_uuid(),'SUCCESS',now())", f.owner, foreignAttempt);
+            f.reject("23503", "fk_delivery_attempt", "insert into result_delivery(collector_id,attempt_id,result_id,received_outcome,classification,disposition,received_at,processed_at) values (?,?,gen_random_uuid(),'SUCCESS','FIRST','ACCEPTED_SUCCESS',now(),now())", f.owner, foreignAttempt);
+        }
+    }
+
+    @Test
+    void db005ActivatedTermsAndHistoricalAssociations() throws Exception {
+        try (var f = fixture()) {
+            f.db.update("update collection_cycle set amount_paise=200, draft_version=1 where id=?", f.cycle);
+            f.db.update("update collection_cycle set activated_at=now() where id=?", f.cycle);
+            for (String assignment : List.of("id=default", "title='Changed'", "amount_paise=201", "due_date=due_date+1", "draft_version=2", "created_at=created_at+interval '1 second'", "activated_at=null", "group_id=group_id+1", "collector_id=collector_id+1")) {
+                f.reject("23514", "ck_activated_cycle_immutable", "update collection_cycle set " + assignment + " where id=?", f.cycle);
+            }
+            f.reject("23514", "ck_activated_cycle_immutable", "delete from collection_cycle where id=?", f.cycle);
+            f.db.update("update collection_cycle set updated_at=now() where id=?", f.cycle);
+            f.reject("23503", "fk_obligation_selection", "delete from cycle_selection where collector_id=? and cycle_id=? and participant_id=?", f.owner, f.cycle, f.participant);
+            f.db.update("insert into group_membership(collector_id,group_id,participant_id) values (?,?,?)", f.owner, f.group, f.participant);
+            f.db.update("delete from group_membership where collector_id=? and group_id=? and participant_id=?", f.owner, f.group, f.participant);
+            f.db.update("update participant set name='Updated name' where id=?", f.participant);
+            assertThat(f.db.queryForObject("select participant_name_at_issue from payment_obligation where id=?", String.class, f.obligation)).isEqualTo("Issued name");
+        }
+    }
+
+    @Test
+    void financialBoundsPendingAndResolutionShape() throws Exception {
+        try (var f = fixture()) {
+            f.reject("23514", "ck_cycle_amount", "update collection_cycle set amount_paise=0 where id=?", f.cycle);
+            f.reject("23514", "ck_cycle_amount", "update collection_cycle set amount_paise=-1 where id=?", f.cycle);
+            f.reject("22003", null, "update collection_cycle set amount_paise=9223372036854775808 where id=?", f.cycle);
+            f.db.update("update collection_cycle set amount_paise=? where id=?", Long.MAX_VALUE, f.cycle);
+            long anotherCycle = f.cycle(f.owner, f.group);
+            f.db.update("update collection_cycle set amount_paise=? where id=?", Long.MAX_VALUE, anotherCycle);
+            assertThat(f.db.queryForObject("select sum(amount_paise) from collection_cycle where id in (?,?)", java.math.BigDecimal.class, f.cycle, anotherCycle))
+                    .isEqualByComparingTo(java.math.BigDecimal.valueOf(Long.MAX_VALUE).multiply(java.math.BigDecimal.valueOf(2)));
+            long attempt = f.attempt(f.owner, f.obligation, f.link, 1);
+            f.reject("23505", "uq_pending_attempt", "insert into payment_attempt(collector_id,obligation_id,initiating_link_id,attempt_number,initiated_at,deadline_at) values (?,?,?,2,now(),now()+interval '5 minutes')", f.owner, f.obligation, f.link);
+            f.reject("23514", "ck_attempt_deadline", "update payment_attempt set deadline_at=deadline_at+interval '1 second' where id=?", attempt);
+            f.reject("23514", "ck_attempt_resolution", "update payment_attempt set status='SUCCEEDED', resolved_at=deadline_at where id=?", attempt);
+            f.reject("23514", "ck_attempt_resolution", "update payment_attempt set status='FAILED', resolved_at=initiated_at, failure_reason='TIMEOUT' where id=?", attempt);
+            f.reject("23514", "ck_attempt_resolution", "update payment_attempt set status='FAILED', resolved_at=deadline_at, failure_reason='ALREADY_PAID' where id=?", attempt);
+            f.db.update("update payment_attempt set status='FAILED', resolved_at=deadline_at, failure_reason='TIMEOUT' where id=?", attempt);
+            f.attempt(f.owner, f.obligation, f.link, 2);
+            f.reject("23514", "ck_obligation_cancellation", "update payment_obligation set cancelled_at=now() where id=?", f.obligation);
+            f.reject("23514", "ck_obligation_cancellation", "update payment_obligation set cancelled_at=now(),cancelled_by=?,cancellation_reason='Correction' where id=?", f.other, f.obligation);
+            f.reject("23514", "ck_obligation_cancellation", "update payment_obligation set cancelled_at=now(),cancelled_by=?,cancellation_reason=chr(160) where id=?", f.owner, f.obligation);
+        }
+    }
+
+    @Test
+    void db016To018And044ReferenceAndDurableRequestConstraints() throws Exception {
+        try (var f = fixture()) {
+            UUID request = UUID.randomUUID();
+            long payment = f.manual(f.owner, f.obligation, request, "ABC");
+            String insert = "insert into payment_record(collector_id,obligation_id,channel,amount_paise,manual_request_id,external_upi_reference,payment_date,recorded_by,recorded_at) values (?,?,'MANUAL_UPI',100,?,?,date '2026-12-20',?,now())";
+            f.reject("23505", "uq_active_payment", insert, f.owner, f.obligation, UUID.randomUUID(), "other", f.owner);
+            f.reject("23505", "uq_active_upi_reference", insert, f.owner, f.second, UUID.randomUUID(), "ABC", f.owner);
+            for (int cp : new int[]{9,10,11,12,13,32,0x85,0xa0,0x1680,0x2000,0x2001,0x2002,0x2003,0x2004,0x2005,0x2006,0x2007,0x2008,0x2009,0x200a,0x2028,0x2029,0x202f,0x205f,0x3000}) {
+                String ws = Character.toString(cp);
+                for (String ref : List.of(ws + "ABC", "ABC" + ws, ws)) {
+                    f.reject("23514", "ck_payment_reference", insert, f.owner, f.second, UUID.randomUUID(), ref, f.owner);
+                }
+            }
+            f.reject("23514", "ck_payment_reference", insert, f.owner, f.second, UUID.randomUUID(), "", f.owner);
+            f.manual(f.other, f.foreignObligation, request, "ABC");
+            long caseDistinct = f.manual(f.owner, f.second, UUID.randomUUID(), "abc");
+            f.reject("23514", "ck_payment_reversal", "update payment_record set reversed_at=now(),reversed_by=? where id=?", f.owner, payment);
+            f.db.update("update payment_record set reversed_at=now(),reversed_by=?,reversal_reason='Correction' where id in (?,?)", f.owner, payment, caseDistinct);
+            f.reject("23505", "uq_manual_request", insert, f.owner, f.second, request, "new", f.owner);
+            assertThat(f.db.queryForObject("select external_upi_reference from payment_record where id=?", String.class, payment)).isEqualTo("ABC");
+            f.manual(f.owner, f.second, UUID.randomUUID(), "ABC");
+            f.manual(f.owner, f.obligation, UUID.randomUUID(), "\u200bA B\ufeff");
+        }
+    }
+
+    @Test
+    void db037SimulatedReferencesAreIndependentOfTimestamps() throws Exception {
+        try (var f = fixture()) {
+            long secondLink = f.link(f.owner, f.second, null);
+            long firstAttempt = f.attempt(f.owner, f.obligation, f.link, 1);
+            long secondAttempt = f.attempt(f.owner, f.second, secondLink, 1);
+            UUID reference = UUID.randomUUID();
+            String insert = "insert into payment_record(collector_id,obligation_id,channel,amount_paise,attempt_id,simulated_reference,recorded_at) values (?,?,'SIMULATED',100,?,?,now())";
+            f.db.update(insert, f.owner, f.obligation, firstAttempt, reference);
+            f.reject("23505", "uq_payment_simulated_reference", insert, f.owner, f.second, secondAttempt, reference);
+            f.db.update(insert, f.owner, f.second, secondAttempt, UUID.randomUUID());
+            assertThat(f.db.queryForObject("select count(distinct recorded_at) from payment_record where collector_id=?", Integer.class, f.owner)).isEqualTo(1);
+            assertThat(f.db.queryForObject("select count(distinct simulated_reference) from payment_record where collector_id=?", Integer.class, f.owner)).isEqualTo(2);
+        }
+    }
+
+    @Test
+    void db038PaymentShapeAndRollback() throws Exception {
+        try (var f = fixture()) {
+            long attempt = f.attempt(f.owner, f.obligation, f.link, 1);
+            long payment = f.id("insert into payment_record(collector_id,obligation_id,channel,amount_paise,attempt_id,simulated_reference,recorded_at) values (?,?,'SIMULATED',100,?,gen_random_uuid(),now()) returning id", f.owner, f.obligation, attempt);
+            f.reject("23514", "ck_payment_amount", "update payment_record set amount_paise=-1 where id=?", payment);
+            f.reject("23514", "ck_payment_amount", "update payment_record set amount_paise=0 where id=?", payment);
+            f.reject("23514", "ck_payment_channel", "update payment_record set manual_request_id=gen_random_uuid() where id=?", payment);
+            f.reject("23514", "ck_payment_reversal", "update payment_record set reversed_at=now(),reversed_by=?,reversal_reason='Correction' where id=?", f.owner, payment);
+            // A failed transaction stays aborted until rolled back, including preceding successful writes.
+            var point = f.connection.setSavepoint();
+            f.db.update("update collection_cycle set amount_paise=200 where id=?", f.cycle);
+            assertThat(catchThrowableOfType(() -> f.db.update("update collection_cycle set amount_paise=0 where id=?", f.cycle), DataAccessException.class)).isNotNull();
+            try (var statement = f.connection.createStatement()) {
+                var aborted = catchThrowableOfType(() -> statement.executeQuery("select 1"), java.sql.SQLException.class);
+                assertThat(aborted.getSQLState()).isEqualTo("25P02");
+            }
+            f.connection.rollback(point);
+            assertThat(f.db.queryForObject("select amount_paise from collection_cycle where id=?", Long.class, f.cycle)).isEqualTo(100L);
+        }
+    }
+
+    @Test
+    void db046CredentialRevocationAndLineage() throws Exception {
+        try (var f = fixture()) {
+            f.reject("23505", "uq_current_link", "insert into payment_link(collector_id,obligation_id,token_digest,token_ciphertext,encryption_key_id,previous_link_id,issued_at) values (?,?,sha256(uuid_send(gen_random_uuid())),decode('01','hex'),'fixture-key',?,now())", f.owner, f.obligation, f.link);
+            f.reject("23505", "uq_initial_link", "insert into payment_link(collector_id,obligation_id,token_digest,issued_at,revoked_at,revoked_by) values (?,?,sha256(uuid_send(gen_random_uuid())),now(),now(),?)", f.owner, f.obligation, f.owner);
+            f.reject("23514", "ck_link_digest", "update payment_link set token_digest=decode('01','hex') where id=?", f.link);
+            f.reject("23514", "ck_link_revocation", "update payment_link set token_ciphertext=null where id=?", f.link);
+            f.reject("23514", "ck_link_revocation", "update payment_link set revoked_at=now(),revoked_by=? where id=?", f.owner, f.link);
+            f.reject("23514", "ck_link_previous", "update payment_link set previous_link_id=id where id=?", f.link);
+            f.reject("23503", "fk_link_previous", "update payment_link set previous_link_id=? where id=?", f.foreignLink, f.link);
+            var point = f.connection.setSavepoint();
+            String revoke = "update payment_link set revoked_at=now(),revoked_by=?,token_ciphertext=null,encryption_key_id=null where id=?";
+            f.db.update(revoke, f.owner, f.link);
+            long successor = f.link(f.owner, f.obligation, f.link);
+            f.reject("23505", "uq_link_successor", "insert into payment_link(collector_id,obligation_id,token_digest,previous_link_id,issued_at,revoked_at,revoked_by) values (?,?,sha256(uuid_send(gen_random_uuid())),?,now(),now(),?)", f.owner, f.obligation, f.link, f.owner);
+            assertThat(f.db.queryForObject("select token_ciphertext is null and encryption_key_id is null and octet_length(token_digest)=32 from payment_link where id=?", Boolean.class, f.link)).isTrue();
+            assertThat(f.db.queryForObject("select previous_link_id from payment_link where id=?", Long.class, successor)).isEqualTo(f.link);
+            f.connection.rollback(point);
+            assertThat(f.db.queryForObject("select revoked_at is null and token_ciphertext is not null from payment_link where id=?", Boolean.class, f.link)).isTrue();
+        }
+    }
+
+    @Test
+    void db045WorkAndDeliveryStructuralIntegrity() throws Exception {
+        try (var f = fixture()) {
+            long attempt = f.attempt(f.owner, f.obligation, f.link, 1);
+            UUID result = UUID.randomUUID();
+            long work = f.id("insert into simulation_work(collector_id,attempt_id,result_id,planned_outcome,available_at) values (?,?,?,'SUCCESS',now()) returning id", f.owner, attempt, result);
+            f.reject("23505", "uq_work_attempt", "insert into simulation_work(collector_id,attempt_id,result_id,planned_outcome,available_at) values (?,?,gen_random_uuid(),'SUCCESS',now())", f.owner, attempt);
+            long another = f.attempt(f.other, f.foreignObligation, f.foreignLink, 1);
+            f.reject("23505", "uq_work_result", "insert into simulation_work(collector_id,attempt_id,result_id,planned_outcome,available_at) values (?,?,?,'SUCCESS',now())", f.other, another, result);
+            f.reject("23514", "ck_work_claim", "update simulation_work set state='CLAIMED' where id=?", work);
+            f.reject("23514", "ck_work_completed", "update simulation_work set state='COMPLETED' where id=?", work);
+            f.reject("23514", "ck_work_exhausted", "update simulation_work set state='EXHAUSTED' where id=?", work);
+            f.reject("23514", "ck_work_error", "update simulation_work set last_error_code='ERROR' where id=?", work);
+            f.reject("23514", "ck_work_claim_count", "update simulation_work set claim_count=-1 where id=?", work);
+            String delivery = "insert into result_delivery(collector_id,attempt_id,result_id,received_outcome,classification,disposition,reason_code,received_at,processed_at) values (?,?,?,?,?,?,?,now(),now())";
+            f.db.update(delivery, f.owner, attempt, result, "SUCCESS", "FIRST", "REJECTED_PAID", "ALREADY_PAID");
+            f.db.update(delivery, f.owner, attempt, result, "SUCCESS", "DUPLICATE", "PRESERVED_TERMINAL", null);
+            f.db.update(delivery, f.owner, attempt, result, "FAILURE", "CONFLICTING", "PRESERVED_TERMINAL", null);
+            f.db.update(delivery, f.owner, attempt, UUID.randomUUID(), "FAILURE", "CONFLICTING", "TIMED_OUT", "TIMEOUT");
+            f.reject("23514", "ck_delivery_classification", delivery, f.owner, attempt, result, "SUCCESS", "DUPLICATE", "ACCEPTED_SUCCESS", null);
+            f.reject("23514", "ck_delivery_reason", delivery, f.owner, attempt, result, "SUCCESS", "FIRST", "REJECTED_PAID", null);
+            f.reject("23514", "ck_delivery_disposition", delivery, f.owner, attempt, result, "FAILURE", "FIRST", "ACCEPTED_SUCCESS", null);
+            assertThat(f.db.queryForObject("select count(*) from result_delivery where attempt_id=?", Integer.class, attempt)).isEqualTo(4);
+        }
+    }
+
+    @Test
+    void runtimeCanPerformApprovedWritesButCannotAlterSchemaOrHistory() throws Exception {
+        try (var f = new Fixture(RUNTIME, RUNTIME_PASSWORD)) {
+            f.db.update("update participant set name='Edited' where id=?", f.participant);
+            f.db.queryForObject("select id from payment_obligation where id=? for update", Long.class, f.obligation);
+            long payment = f.manual(f.owner, f.obligation, UUID.randomUUID(), null);
+            f.db.update("update payment_record set reversed_at=now(),reversed_by=?,reversal_reason='Correction' where id=?", f.owner, payment);
+            f.reject("42501", null, "update payment_record set amount_paise=200 where id=?", payment);
+            f.reject("42501", null, "delete from payment_record where id=?", payment);
+            f.reject("42501", null, "update payment_link set previous_link_id=null where id=?", f.link);
+            f.reject("42501", null, "delete from result_delivery");
+            f.reject("42501", null, "update result_delivery set reason_code='changed'");
+            f.reject("42501", null, "update databasechangeloglock set locked=true");
+            f.reject("42501", null, "create table forbidden_table (id bigint)");
+            f.reject("42501", null, "alter table collector add column forbidden_column text");
+            f.reject("42501", null, "truncate payment_record");
+        }
     }
 }

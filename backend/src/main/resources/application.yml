@@ -3,16 +3,16 @@ spring:
     name: anvaya
   datasource:
     url: ${ANVAYA_DB_URL}
-    username: ${ANVAYA_DB_USER}
-    password: ${ANVAYA_DB_PASSWORD}
+    username: ${ANVAYA_RUNTIME_USER}
+    password: ${ANVAYA_RUNTIME_PASSWORD}
   jpa:
     open-in-view: false
     hibernate:
       ddl-auto: none
   liquibase:
     change-log: classpath:db/changelog/db.changelog-master.yaml
-    user: ${ANVAYA_MIGRATION_USER:${ANVAYA_DB_USER}}
-    password: ${ANVAYA_MIGRATION_PASSWORD:${ANVAYA_DB_PASSWORD}}
+    user: ${ANVAYA_MIGRATION_USER}
+    password: ${ANVAYA_MIGRATION_PASSWORD}
 server:
   error:
     include-message: never

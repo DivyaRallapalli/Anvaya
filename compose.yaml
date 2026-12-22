@@ -5,10 +5,15 @@ services:
       POSTGRES_DB: ${ANVAYA_DB_NAME:-anvaya}
       POSTGRES_USER: ${ANVAYA_DB_USER:-anvaya}
       POSTGRES_PASSWORD: ${ANVAYA_DB_PASSWORD:-local-dev-only}
+      ANVAYA_MIGRATION_USER: ${ANVAYA_MIGRATION_USER:-anvaya_migration}
+      ANVAYA_MIGRATION_PASSWORD: ${ANVAYA_MIGRATION_PASSWORD:-local-migration-only}
+      ANVAYA_RUNTIME_USER: ${ANVAYA_RUNTIME_USER:-anvaya_runtime}
+      ANVAYA_RUNTIME_PASSWORD: ${ANVAYA_RUNTIME_PASSWORD:-local-runtime-only}
     ports:
       - "127.0.0.1:${ANVAYA_DB_PORT:-5432}:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
+      - ./database/provision-local.sql:/opt/anvaya/provision-local.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 5s

@@ -49,6 +49,7 @@ jobs:
           set -euo pipefail
           docker compose up -d --wait postgres
           trap 'docker compose down' EXIT
+          docker compose exec -T postgres sh -c 'psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /opt/anvaya/provision-local.sql'
           java -jar backend/target/anvaya-0.1.0-SNAPSHOT.jar --spring.profiles.active=local > /tmp/anvaya-ci.log 2>&1 &
           backend_pid=$!
           trap 'kill "$backend_pid" 2>/dev/null || true; docker compose down' EXIT

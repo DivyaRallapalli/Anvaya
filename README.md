@@ -38,9 +38,10 @@ set -a
 set +a
 docker compose up -d --wait postgres
 docker compose ps
+docker compose exec -T postgres sh -c 'psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /opt/anvaya/provision-local.sql'
 ```
 
-If customizing the port or database name, update `ANVAYA_DB_URL` accordingly. Existing volumes retain the credentials/database chosen at first initialization. Source `.env` in each backend terminal if changing defaults. Do not reuse these local values in production.
+If customizing the port or database name, update `ANVAYA_DB_URL` accordingly. Existing volumes retain the bootstrap credentials/database chosen at first initialization. For an IMP-001 volume, keep its original `ANVAYA_DB_USER` and `ANVAYA_DB_PASSWORD` as bootstrap settings. The provisioning command creates separate migration and runtime logins and transfers ownership of the public schema and existing Liquibase metadata to the migration role. It can be rerun safely. Existing login passwords are retained, so use matching configuration or rotate them explicitly through an administrator. Stop the backend before provisioning or upgrading an existing database. Source `.env` in each backend terminal if changing defaults. The four new settings have fictional local defaults, so an existing IMP-001 `.env` can continue to work. Never reuse these local values in production.
 
 Start the backend in one terminal from the repository root (source `.env` again if using overrides).
 
@@ -77,7 +78,7 @@ npm run test:e2e
 ANVAYA_LIVE_TEST=1 npm run test:e2e  # with PostgreSQL and backend running
 ```
 
-The unit/smoke suite starts a database-independent Spring context, checks fail-closed HTTP security and runs ArchUnit dependency rules. The separate integration test requires Docker and starts real PostgreSQL 17.12, checks connectivity, Liquibase metadata and management health. It fails if Docker is unavailable. The Playwright smoke suite exercises Chromium desktop/mobile and keyboard navigation; the live test additionally checks the development proxy against the running backend.
+The unit/smoke suite starts a database-independent Spring context, checks fail-closed HTTP security and runs ArchUnit dependency rules. The integration suite requires Docker and starts real PostgreSQL 17.12. It verifies fresh and metadata-only baseline migration, repeat execution, catalog shape, constraints, transactional rollback, restricted runtime access and management health. It fails if Docker is unavailable. The Playwright smoke suite exercises Chromium desktop/mobile and keyboard navigation; the live test additionally checks the development proxy against the running backend.
 
 To verify eventual same-origin delivery, build the frontend first, then package and run the combined artifact with the database running:
 
@@ -92,7 +93,13 @@ Open [http://127.0.0.1:8080](http://127.0.0.1:8080). With the packaged server ru
 
 ## Configuration and limitations
 
-Default configuration requires external database settings. The `local` profile supplies only loopback development defaults; `prod` requires separate external migration credentials and secure cookies. No domain schema, authentication, domain API, contract semantic check or financial concurrency tests exist yet. Liquibase starts with an empty master changelog and Hibernate schema generation is disabled. Production HTTPS/proxy, privileges, image release and deployment validation remain for the approved later tasks.
+Default configuration requires external `ANVAYA_DB_URL`, `ANVAYA_RUNTIME_USER`, `ANVAYA_RUNTIME_PASSWORD`, `ANVAYA_MIGRATION_USER` and `ANVAYA_MIGRATION_PASSWORD`. `ANVAYA_DB_USER` and `ANVAYA_DB_PASSWORD` are local Compose bootstrap settings. The `local` profile supplies loopback development defaults. The application uses the runtime login and Liquibase uses the migration login. Hibernate DDL remains disabled.
+
+IMP-002 creates all twelve domain tables. The migration login owns the schema, Liquibase metadata and domain objects. A provisioned NOLOGIN role, `anvaya_application`, grants the runtime login domain SELECT, INSERT, approved column updates and membership/selection deletion. Runtime cannot alter schema or Liquibase metadata, delete financial history, or update original payment facts and result deliveries. Eligibility, exact-set issuance, irreversible transitions and scoped access still require the approved application transactions.
+
+For production provisioning in IMP-018, an operator must provision a private UTF-8 PostgreSQL database, a non-superuser migration login owning the application schema, the `anvaya_application` NOLOGIN role, and a separate non-superuser runtime login inheriting that role. Restrict PUBLIC schema creation and database access, supply credentials through the deployment secret configuration, and verify grants and backup/restore before release. The local bootstrap script is for local development volumes. Production HTTPS/proxy, backup recovery, versioned images and deployment validation remain deferred.
+
+Migrations are forward-only. Preserve applied changesets and review every new additive changeset against a disposable PostgreSQL copy before applying to an existing database. PostgreSQL transactional DDL rolls back a failing changeset, while earlier independently committed changesets remain applied. The initial schema has no automatic destructive rollback. Recover using an approved forward fix or a separately validated backup/restore procedure. Keep the named volume intact. See [IMP-002 evidence](evidence/implement/IMP-002.md) for verification and remaining service-level work.
 
 Stop frontend/backend with Ctrl+C, then stop the database from the repository root:
 
