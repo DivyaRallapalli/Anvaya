@@ -2,7 +2,7 @@
 
 Anvaya is a collection-management application for reusable participant rosters, individual full-payment obligations, private guest links, simulated payments, external payment recording, reconciliation and reminder preparation.
 
-IMP-001 establishes the engineering foundation. The browser shell is available; domain features and APIs begin in subsequent approved tasks. See [PLAN-001](docs/planning/implementation-plan.md) and [IMP-001 verification evidence](evidence/implement/IMP-001.md).
+IMP-004 establishes collector account registration, sign-in, protected workspace entry and sign-out on the engineering foundation. Collection-management features follow in subsequent approved tasks. See [PLAN-001](docs/planning/implementation-plan.md) and [IMP-004 verification evidence](evidence/implement/IMP-004.md).
 
 ## Technology and prerequisites
 
@@ -58,7 +58,7 @@ npm ci
 npm run dev
 ```
 
-Open [http://127.0.0.1:5173](http://127.0.0.1:5173). The Vite server proxies `/api` to the loopback backend at port 8080. The exact `/actuator/health` development probe proxies to the private management listener at port 8081. Check `curl --fail http://127.0.0.1:8081/actuator/health` for minimal `UP` status. The browser shell requires no account and implements no payment functionality.
+Open [http://127.0.0.1:5173](http://127.0.0.1:5173). The Vite server proxies `/api` to the loopback backend at port 8080 with the browser Host preserved for origin validation. The exact `/actuator/health` development probe proxies to the private management listener at port 8081. Check `curl --fail http://127.0.0.1:8081/actuator/health` for minimal `UP` status. The entry page provides registration and sign-in. The collector workspace requires a valid session.
 
 ## Build and verification
 
@@ -96,9 +96,18 @@ If an existing local application occupies the default ports, run the packaged se
 
 ### HTTP and UI conventions
 
-Run `npm run validate:api` from `frontend/` to lint the approved OpenAPI 3.1 contract, resolve references, validate schema examples using JSON Schema 2020-12, and compare all operation IDs and routes to [the operation manifest](frontend/scripts/api-operations.json). Mark an operation implemented when its production MVC mapping exists. The backend context test compares actual mappings to the manifest. IMP-003 has zero product operations.
+Run `npm run validate:api` from `frontend/` to lint the approved OpenAPI 3.1 contract, resolve references, validate schema examples using JSON Schema 2020-12, and compare all operation IDs and routes to [the operation manifest](frontend/scripts/api-operations.json). Mark an operation implemented when its production MVC mapping exists. The backend context test compares actual mappings to the manifest. IMP-004 implements the five account operations.
 
 Use explicit string DTO fields for IDs, versions, paise and unbounded counts. Convert with `ApiValues` at the boundary and map invalid parsed values to `ApiInputException.invalidField`; use `malformed` for rejected query/path syntax. The strict JSON configuration rejects incompatible types before DTO validation. API responses use the configurable `anvaya.http.problem-type-base` URI prefix, server-generated correlation IDs and no-store caching. Keep entity mappings internal. The frontend `precision.ts` uses BigInt and exact decimal strings; use `collectorClient` with a response decoder, an in-memory CSRF provider and an optional expiry callback. UI primitives are in `ui.tsx`. Guest authorization remains a separate later slice.
+
+### Collector identity and session configuration
+
+- Registration creates the account and requires a separate sign-in. Email identity uses ASCII dot-atom syntax and DNS labels, Unicode White_Space trimming and locale-independent lowercasing. Plus tags and dots are preserved.
+- Spring Security uses versioned `{argon2id-v1}` Argon2id with Bouncy Castle 1.87, 16-byte random salt, 32-byte hash, 64 MiB memory, three iterations and parallelism one. Verification uses the entire NFC-normalized password, preserving whitespace. Upgrades use conditional replacement after successful verification. Unknown identities perform dummy adaptive verification. Default concurrent hashing is two operations (`anvaya.security.hash-concurrency`). Benchmark and tune on the deployment host during IMP-018.
+- The bundled [local seed blocklist](backend/src/main/resources/identity/common-passwords.txt) covers selected common and application-specific passwords. It has limited coverage of breached passwords. Replace it with an operator-maintained UTF-8 newline-delimited local list using `anvaya.security.password-blocklist=file:/path/to/list`; entries are NFC-normalized and lowercased for exact blocklist matching. Maintain the list offline and restart to reload. Password verification itself is case-sensitive. Passwords and derived values stay local.
+- Sessions use `ANVAYA_SESSION` on the loopback `local` profile and `__Host-ANVAYA_SESSION` with Secure on the production profile. Both are host-only, HttpOnly, SameSite=Lax session cookies with path `/` and cookie-only tracking. Idle expiry is 30 minutes and absolute authenticated expiry is 12 hours (`anvaya.security.absolute-session-lifetime`). Sign-in rotates the ID and discards the old CSRF token. Sign-out invalidates the session and expires the cookie. A restart requires sign-in again.
+- Configure `ANVAYA_PUBLIC_ORIGIN` as the canonical HTTPS origin in the `prod` profile. The application rejects foreign/null mutation origins, accepts established same-origin Fetch Metadata or Referer when Origin is absent, and ignores arbitrary forwarded headers. Proxy TLS, trusted forwarding and proxy-side admission enforcement are assigned to IMP-018.
+- In-process fixed-window budgets default to 60 auth/bootstrap requests per IP/minute, 30 sign-in attempts per IP/15 minutes, five failed sign-ins per canonical email/15 minutes and five registrations per IP/hour. The corresponding `anvaya.security.{auth-ip,sign-in-ip,failed-sign-in,register-ip}-{limit,window}` properties configure thresholds and durations. `anvaya.security.rate-key-capacity` defaults to 10,000, with expired entries removed on access and admission rejected when full. Counters and session state reset on restart. Rejections return 429 with Retry-After. No automatic retry is issued by the React forms.
 
 ## Configuration and limitations
 

@@ -1,6 +1,8 @@
 package com.anvaya.config.http;
 
 import jakarta.servlet.http.HttpServletRequest;
+import com.anvaya.identity.api.IdentityRejection;
+import com.anvaya.security.RateLimits;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
@@ -24,6 +26,22 @@ public class HttpErrors {
             MethodArgumentTypeMismatchException.class})
     ResponseEntity<Problems.Problem> malformed(HttpServletRequest request) {
         return problems.response(request, MALFORMED_REQUEST, List.of());
+    }
+
+    @ExceptionHandler(IdentityRejection.class)
+    ResponseEntity<Problems.Problem> identity(HttpServletRequest request, IdentityRejection failure) {
+        var code = Problems.Code.valueOf(failure.reason().name());
+        var issues = failure.field() == null ? List.<Problems.Issue>of() : List.of(
+                new Problems.Issue(failure.field(), code.name(), code == PASSWORD_POLICY_VIOLATION
+                        ? "Choose a password of 15–128 characters that is not commonly used." : "Enter a valid value."));
+        return problems.response(request, code, issues);
+    }
+
+    @ExceptionHandler(RateLimits.Throttled.class)
+    ResponseEntity<Problems.Problem> throttled(HttpServletRequest request, RateLimits.Throttled failure) {
+        var problem = problems.response(request, RATE_LIMIT_EXCEEDED, List.of());
+        return ResponseEntity.status(429).contentType(org.springframework.http.MediaType.APPLICATION_PROBLEM_JSON)
+                .header("Retry-After", Long.toString(failure.retryAfter())).body(problem.getBody());
     }
 
     @ExceptionHandler(ApiInputException.class)
@@ -59,6 +77,19 @@ public class HttpErrors {
     @ExceptionHandler(org.springframework.security.access.AccessDeniedException.class)
     ResponseEntity<Problems.Problem> denied(HttpServletRequest request) {
         return problems.response(request, FORBIDDEN, List.of());
+    }
+
+    @ExceptionHandler({org.springframework.dao.TransientDataAccessException.class,
+            org.springframework.dao.DataAccessResourceFailureException.class,
+            org.springframework.transaction.CannotCreateTransactionException.class})
+    ResponseEntity<Problems.Problem> temporaryFailure(HttpServletRequest request) {
+        return problems.response(request, TEMPORARY_FAILURE, List.of());
+    }
+
+    @ExceptionHandler(org.springframework.transaction.TransactionSystemException.class)
+    ResponseEntity<Problems.Problem> transactionFailure(HttpServletRequest request) {
+        var code = "GET".equals(request.getMethod()) ? TEMPORARY_FAILURE : COMMAND_OUTCOME_UNKNOWN;
+        return problems.response(request, code, List.of());
     }
 
     @ExceptionHandler(Exception.class)

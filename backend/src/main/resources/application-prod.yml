@@ -7,3 +7,7 @@ server:
     session:
       cookie:
         secure: true
+
+anvaya:
+  security:
+    public-origin: ${ANVAYA_PUBLIC_ORIGIN}

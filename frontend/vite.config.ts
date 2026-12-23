@@ -15,7 +15,8 @@ export default defineConfig({
   cacheDir: uiPort ? `node_modules/.vite-${uiPort}` : undefined,
   server: {
     proxy: {
-      '/api': `http://127.0.0.1:${apiPort}`,
+      // Preserve the browser Host so the backend can validate the Vite origin without trusting forwarded headers.
+      '/api': { target: `http://127.0.0.1:${apiPort}`, changeOrigin: false },
       // Development-only probe of the separate local management listener.
       '^/actuator/health$': `http://127.0.0.1:${managementPort}`,
     },

@@ -14,6 +14,7 @@ spring:
     user: ${ANVAYA_MIGRATION_USER}
     password: ${ANVAYA_MIGRATION_PASSWORD}
 server:
+  forward-headers-strategy: none
   max-http-request-header-size: 8KB
   error:
     include-message: never
@@ -21,7 +22,11 @@ server:
     include-binding-errors: never
   servlet:
     session:
+      timeout: 30m
+      tracking-modes: cookie
       cookie:
+        name: __Host-ANVAYA_SESSION
+        path: /
         http-only: true
         same-site: lax
         secure: true
@@ -43,3 +48,5 @@ logging:
       console: ecs
   level:
     root: INFO
+    # Database error details may contain canonical email or other private values.
+    org.hibernate.engine.jdbc.spi.SqlExceptionHelper: OFF

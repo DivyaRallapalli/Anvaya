@@ -11,4 +11,5 @@ server:
   servlet:
     session:
       cookie:
+        name: ANVAYA_SESSION
         secure: false

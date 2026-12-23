@@ -30,7 +30,10 @@ import static org.assertj.core.api.Assertions.catchThrowableOfType;
 
 @Testcontainers
 @ActiveProfiles("test")
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "anvaya.security.register-ip-limit=20", "anvaya.security.auth-ip-limit=120"
+})
+@org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc
 class PostgreSqlIT {
     static final String MIGRATION = "test_migration";
     static final String RUNTIME = "test_runtime";
@@ -82,6 +85,191 @@ class PostgreSqlIT {
     @Autowired JdbcTemplate jdbc;
     @Autowired TestRestTemplate rest;
     @LocalManagementPort int managementPort;
+
+    @Autowired org.springframework.test.web.servlet.MockMvc mvc;
+    @Autowired com.fasterxml.jackson.databind.ObjectMapper json;
+    @Autowired org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext serverContext;
+    @org.springframework.boot.test.web.server.LocalServerPort int port;
+
+    private static final String AUTH = "/api/v1/auth/";
+    private record BrowserSession(String cookie, String csrf) {}
+
+    private org.springframework.http.ResponseEntity<String> authHttp(String path, org.springframework.http.HttpMethod method,
+            BrowserSession session, Object body, String origin) throws Exception {
+        var headers = new org.springframework.http.HttpHeaders();
+        if (session != null) {
+            headers.add("Cookie", session.cookie());
+            if (session.csrf() != null) headers.add("X-CSRF-TOKEN", session.csrf());
+        }
+        if (origin != null) headers.add("Origin", origin);
+        if (body != null) headers.setContentType(org.springframework.http.MediaType.APPLICATION_JSON);
+        return rest.exchange("http://127.0.0.1:" + port + AUTH + path, method,
+                new org.springframework.http.HttpEntity<>(body == null ? null : json.writeValueAsString(body), headers), String.class);
+    }
+
+    private String origin() { return "http://127.0.0.1:" + port; }
+
+    private BrowserSession bootstrap(String cookie) throws Exception {
+        var response = authHttp("csrf", org.springframework.http.HttpMethod.GET,
+                cookie == null ? null : new BrowserSession(cookie, null), null, null);
+        assertThat(response.getStatusCode().value()).isEqualTo(200);
+        assertThat(json.readTree(response.getBody()).get("headerName").asText()).isEqualTo("X-CSRF-TOKEN");
+        var setCookie = response.getHeaders().getFirst("Set-Cookie");
+        if (setCookie != null) {
+            assertThat(setCookie.contains("__Host-ANVAYA_SESSION=") && setCookie.contains("HttpOnly") &&
+                    setCookie.contains("Secure") && setCookie.contains("SameSite=Lax") && setCookie.contains("Path=/") &&
+                    !setCookie.toLowerCase(java.util.Locale.ROOT).contains("domain=")).isTrue();
+            cookie = setCookie.split(";", 2)[0];
+        }
+        return new BrowserSession(cookie, json.readTree(response.getBody()).get("token").asText());
+    }
+
+    private void problem(org.springframework.http.ResponseEntity<String> response, int status, String code) throws Exception {
+        assertThat(response.getStatusCode().value()).isEqualTo(status);
+        assertThat(response.getHeaders().getCacheControl()).isEqualTo("no-store");
+        assertThat(response.getHeaders().getContentType().toString()).startsWith("application/problem+json");
+        var value = json.readTree(response.getBody());
+        assertThat(value.get("code").asText()).isEqualTo(code);
+        assertThat(value.get("requestId").asText()).isEqualTo(response.getHeaders().getFirst("X-Request-ID"));
+    }
+
+    @Test
+    void concurrentRegistrationAndSessionLifecycleThroughRealHttp() throws Exception {
+        var post = org.springframework.http.HttpMethod.POST;
+        var get = org.springframework.http.HttpMethod.GET;
+        String email = "identity-" + UUID.randomUUID() + "@example.test";
+        String password = " a fictional " + UUID.randomUUID() + " é ";
+        var first = bootstrap(null);
+        var second = bootstrap(null);
+        var barrier = new java.util.concurrent.CyclicBarrier(2);
+        try (var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            java.util.concurrent.Future<org.springframework.http.ResponseEntity<String>> a;
+            java.util.concurrent.Future<org.springframework.http.ResponseEntity<String>> b;
+            // Block both INSERT statements at PostgreSQL before releasing them to compete on uniqueness.
+            try (var gate = source(postgres.getDatabaseName(), MIGRATION, MIGRATION_PASSWORD).getConnection()) {
+                gate.setAutoCommit(false);
+                try (var statement = gate.createStatement()) { statement.execute("LOCK TABLE collector IN SHARE MODE"); }
+                a = executor.submit(() -> { barrier.await(); return authHttp("register", post, first,
+                        Map.of("email", email.toUpperCase(java.util.Locale.ROOT), "displayName", "Fictional A", "password", password), origin()); });
+                b = executor.submit(() -> { barrier.await(); return authHttp("register", post, second,
+                        Map.of("email", "  " + email + " ", "displayName", "Fictional B", "password", password), origin()); });
+                long deadline = System.nanoTime() + java.time.Duration.ofSeconds(10).toNanos();
+                int waiting = 0;
+                while (waiting < 2 && System.nanoTime() < deadline) {
+                    waiting = jdbc.queryForObject("select count(*) from pg_locks where relation='collector'::regclass and mode='RowExclusiveLock' and not granted", Integer.class);
+                    if (waiting < 2) Thread.sleep(20);
+                }
+                assertThat(waiting).isEqualTo(2);
+                gate.commit();
+            }
+            var responses = List.of(a.get(30, java.util.concurrent.TimeUnit.SECONDS), b.get(30, java.util.concurrent.TimeUnit.SECONDS));
+            assertThat(responses.stream().map(response -> response.getStatusCode().value()).toList()).containsExactlyInAnyOrder(201, 409);
+            problem(responses.stream().filter(response -> response.getStatusCode().value() == 409).findFirst().orElseThrow(), 409, "EMAIL_ALREADY_REGISTERED");
+            var created = json.readTree(responses.stream().filter(response -> response.getStatusCode().value() == 201).findFirst().orElseThrow().getBody());
+            assertThat(created.size()).isEqualTo(3);
+            assertThat(created.get("id").asText()).matches("[1-9][0-9]*");
+            assertThat(created.get("email").asText()).isEqualTo(email);
+        }
+        assertThat(jdbc.queryForObject("select count(*) from collector where email=?", Integer.class, email)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("select password_hash like '{argon2id-v1}$argon2id$%' from collector where email=?", Boolean.class, email)).isTrue();
+        problem(authHttp("me", get, first, null, null), 401, "AUTHENTICATION_REQUIRED");
+        problem(authHttp("sign-out", post, first, null, origin()), 401, "AUTHENTICATION_REQUIRED");
+        problem(authHttp("sign-in", post, new BrowserSession(first.cookie(), null), Map.of("email", email, "password", password), origin()), 403, "CSRF_INVALID");
+        problem(authHttp("sign-in", post, first, Map.of("email", email, "password", password), "https://foreign.example"), 403, "FORBIDDEN");
+        problem(authHttp("sign-in", post, first, Map.of("email", email, "password", "wrong"), origin()), 401, "INVALID_CREDENTIALS");
+        problem(authHttp("sign-in", post, first, Map.of("email", "unknown-" + UUID.randomUUID() + "@example.test", "password", "wrong"), origin()), 401, "INVALID_CREDENTIALS");
+        var signedIn = authHttp("sign-in", post, first, Map.of("email", email, "password", java.text.Normalizer.normalize(password, java.text.Normalizer.Form.NFD)), origin());
+        assertThat(signedIn.getStatusCode().value()).isEqualTo(200);
+        String rotated = signedIn.getHeaders().getFirst("Set-Cookie").split(";", 2)[0];
+        assertThat(!rotated.equals(first.cookie())).isTrue();
+        problem(authHttp("me", get, first, null, null), 401, "AUTHENTICATION_REQUIRED");
+        var active = new BrowserSession(rotated, first.csrf());
+        assertThat(authHttp("me", get, active, null, null).getStatusCode().value()).isEqualTo(200);
+        problem(authHttp("sign-out", post, active, null, origin()), 403, "CSRF_INVALID");
+        active = bootstrap(rotated);
+        var logout = authHttp("sign-out", post, active, null, origin());
+        assertThat(logout.getStatusCode().value()).isEqualTo(204);
+        assertThat(logout.getHeaders().getFirst("Set-Cookie").contains("Max-Age=0")).isTrue();
+        problem(authHttp("me", get, active, null, null), 401, "AUTHENTICATION_REQUIRED");
+        var fresh = bootstrap(null);
+        var reauthenticated = authHttp("sign-in", post, fresh, Map.of("email", email, "password", password), origin());
+        assertThat(reauthenticated.getStatusCode().value()).isEqualTo(200);
+        String cookie = reauthenticated.getHeaders().getFirst("Set-Cookie").split(";", 2)[0];
+        // Shorten only this actual Tomcat session after verifying the configured 30-minute timeout.
+        var server = (org.springframework.boot.web.embedded.tomcat.TomcatWebServer) serverContext.getWebServer();
+        var servletContext = (org.apache.catalina.Context) server.getTomcat().getHost().findChild("");
+        var idle = servletContext.getManager().findSession(cookie.substring(cookie.indexOf('=') + 1));
+        assertThat(idle.getMaxInactiveInterval()).isEqualTo(1800);
+        idle.setMaxInactiveInterval(1);
+        Thread.sleep(1200);
+        problem(authHttp("me", get, new BrowserSession(cookie, null), null, null), 401, "AUTHENTICATION_REQUIRED");
+    }
+
+    @Test
+    void loginThrottlingIsCanonicalAndForwardedIpCannotBypassBudget() throws Exception {
+        var post = org.springframework.http.HttpMethod.POST;
+        String email = "rate-" + UUID.randomUUID() + "@example.test";
+        var session = bootstrap(null);
+        for (int i = 0; i < 5; i++) {
+            problem(authHttp("sign-in", post, session,
+                    Map.of("email", i % 2 == 0 ? email : email.toUpperCase(java.util.Locale.ROOT), "password", "invalid"), origin()),
+                    401, "INVALID_CREDENTIALS");
+        }
+        var throttled = authHttp("sign-in", post, session, Map.of("email", email, "password", "invalid"), origin());
+        problem(throttled, 429, "RATE_LIMIT_EXCEEDED");
+        assertThat(Long.parseLong(throttled.getHeaders().getFirst("Retry-After"))).isBetween(1L, 900L);
+        // Isolated IP fixture; arbitrary forwarded headers must not create new buckets.
+        for (int i = 0; i < 20; i++) {
+            mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(AUTH + "register")
+                    .with(request -> { request.setRemoteAddr("192.0.2.41"); return request; })
+                    .header("Origin", "http://localhost").header("X-Forwarded-For", "198.51.100." + i))
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isForbidden());
+        }
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(AUTH + "register")
+                .with(request -> { request.setRemoteAddr("192.0.2.41"); return request; })
+                .header("Origin", "http://localhost").header("X-Forwarded-For", "203.0.113.1"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isTooManyRequests())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header().exists("Retry-After"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code").value("RATE_LIMIT_EXCEEDED"));
+    }
+
+    @Test
+    void validationAndAbsoluteExpiryWithRealPersistence() throws Exception {
+        var post = org.springframework.http.HttpMethod.POST;
+        var session = bootstrap(null);
+        var email = "expiry-" + UUID.randomUUID() + "@example.test";
+        String password = "Fictional " + UUID.randomUUID();
+        problem(authHttp("register", post, session, Map.of("email", "a..b@example.test", "password", password, "displayName", "Name"), origin()), 422, "VALIDATION_FAILED");
+        problem(authHttp("register", post, session, Map.of("email", email, "password", "passwordpassword", "displayName", "Name"), origin()), 422, "PASSWORD_POLICY_VIOLATION");
+        problem(authHttp("register", post, session, Map.of("email", 7, "password", password, "displayName", "Name"), origin()), 400, "MALFORMED_REQUEST");
+        assertThat(authHttp("register", post, session, Map.of("email", email, "password", password, "displayName", "Name"), origin()).getStatusCode().value()).isEqualTo(201);
+        var csrf = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(AUTH + "csrf"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk()).andReturn();
+        var mockSession = (org.springframework.mock.web.MockHttpSession) csrf.getRequest().getSession(false);
+        var token = json.readTree(csrf.getResponse().getContentAsString()).get("token").asText();
+        var result = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(AUTH + "sign-in")
+                .session(mockSession).header("Origin", "http://localhost").header("X-CSRF-TOKEN", token)
+                .contentType("application/json").content(json.writeValueAsString(Map.of("email", email, "password", password))))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk()).andReturn();
+        var authenticated = (org.springframework.mock.web.MockHttpSession) result.getRequest().getSession(false);
+        String otherEmail = "other-" + UUID.randomUUID() + "@example.test";
+        var other = bootstrap(null);
+        assertThat(authHttp("register", post, other, Map.of("email", otherEmail, "password", password, "displayName", "Other"), origin()).getStatusCode().value()).isEqualTo(201);
+        var otherLogin = authHttp("sign-in", post, other, Map.of("email", otherEmail, "password", password), origin());
+        assertThat(otherLogin.getStatusCode().value()).isEqualTo(200);
+        var otherCookie = otherLogin.getHeaders().getFirst("Set-Cookie").split(";", 2)[0];
+        var otherMe = authHttp("me", org.springframework.http.HttpMethod.GET, new BrowserSession(otherCookie, null), null, null);
+        assertThat(json.readTree(otherMe.getBody()).get("email").asText()).isEqualTo(otherEmail);
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(AUTH + "me").session(authenticated))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.email").value(email));
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(AUTH + "me").session(authenticated).queryParam("collectorId", "1"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isBadRequest());
+        authenticated.setAttribute(com.anvaya.security.AuthRequestFilter.AUTHENTICATED_AT, java.time.Instant.now().minusSeconds(43200));
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(AUTH + "sign-out").session(authenticated).header("Origin", "http://localhost"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isUnauthorized())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code").value("AUTHENTICATION_REQUIRED"));
+        assertThat(authenticated.isInvalid()).isTrue();
+    }
 
     @Test
     void freshMigrationAndRestrictedRuntimeContext() {

@@ -20,6 +20,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.autoconfigure.exclude=org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration,org.springframework.boot.autoconfigure.orm.jpa.HibernateJpaAutoConfiguration,org.springframework.boot.autoconfigure.liquibase.LiquibaseAutoConfiguration"
 })
 @AutoConfigureMockMvc
+@org.springframework.context.annotation.Import(com.anvaya.identity.internal.IdentitySmokeConfiguration.class)
 class ApplicationContextTest {
     @Autowired
     MockMvc mvc;
@@ -74,4 +75,40 @@ class ApplicationContextTest {
         org.junit.jupiter.api.Assertions.assertEquals(id,
                 new com.fasterxml.jackson.databind.ObjectMapper().readTree(result.getContentAsString()).get("requestId").asText());
     }
+
+    @Test
+    void authenticationRateLimitsAndSecurityPrecedence() throws Exception {
+        // Default IP budgets apply before account lookup and arbitrary forwarding is ignored.
+        for (int i = 0; i < 5; i++) {
+            mvc.perform(post("/api/v1/auth/register").with(request -> { request.setRemoteAddr("192.0.2.1"); return request; })
+                            .header("Origin", "http://localhost").header("X-Forwarded-For", "198.51.100." + i))
+                    .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("CSRF_INVALID"));
+        }
+        mvc.perform(post("/api/v1/auth/register").with(request -> { request.setRemoteAddr("192.0.2.1"); return request; })
+                        .header("Origin", "http://localhost").header("X-Forwarded-For", "203.0.113.1"))
+                .andExpect(status().isTooManyRequests()).andExpect(header().exists("Retry-After"));
+        for (int i = 0; i < 30; i++) {
+            mvc.perform(post("/api/v1/auth/sign-in").with(request -> { request.setRemoteAddr("192.0.2.2"); return request; })
+                            .header("Origin", "http://localhost"))
+                    .andExpect(status().isForbidden());
+        }
+        mvc.perform(post("/api/v1/auth/sign-in").with(request -> { request.setRemoteAddr("192.0.2.2"); return request; })
+                        .header("Origin", "http://localhost"))
+                .andExpect(status().isTooManyRequests()).andExpect(header().exists("Retry-After"));
+        for (int i = 0; i < 60; i++) {
+            mvc.perform(get("/api/v1/auth/csrf").with(request -> { request.setRemoteAddr("192.0.2.3"); return request; }))
+                    .andExpect(status().isOk());
+        }
+        mvc.perform(get("/api/v1/auth/csrf").with(request -> { request.setRemoteAddr("192.0.2.3"); return request; }))
+                .andExpect(status().isTooManyRequests()).andExpect(header().exists("Retry-After"));
+        mvc.perform(post("/api/v1/auth/sign-out").header("Origin", "http://localhost"))
+                .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value("AUTHENTICATION_REQUIRED"));
+        mvc.perform(post("/api/v1/auth/sign-in").header("Origin", "null"))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("FORBIDDEN"));
+        mvc.perform(post("/api/v1/auth/sign-in"))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("FORBIDDEN"));
+        mvc.perform(post("/api/v1/auth/sign-in").header("Sec-Fetch-Site", "same-origin").queryParam("_csrf", "fixture"))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("CSRF_INVALID"));
+    }
+
 }

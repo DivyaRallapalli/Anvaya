@@ -1,7 +1,17 @@
 package com.anvaya.config;
 
 import com.anvaya.config.http.Problems;
-import org.springframework.security.web.csrf.CsrfException;
+import com.anvaya.security.AuthRequestFilter;
+import com.anvaya.security.RateLimits;
+import java.time.Duration;
+import java.util.List;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.AuthenticationProvider;
+import org.springframework.security.authentication.ProviderManager;
+import org.springframework.security.web.csrf.*;
+import org.springframework.security.web.authentication.session.*;
+import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
 import org.springframework.boot.actuate.autoconfigure.security.servlet.EndpointRequest;
 import org.springframework.boot.actuate.health.HealthEndpoint;
 import org.springframework.context.annotation.Bean;
@@ -14,12 +24,67 @@ import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWrite
 @Configuration(proxyBeanMethods = false)
 public class SecurityConfiguration {
     @Bean
-    SecurityFilterChain securityFilterChain(HttpSecurity http, Problems problems) throws Exception {
+    HttpSessionCsrfTokenRepository csrfTokens() { return new HttpSessionCsrfTokenRepository(); }
+
+    @Bean
+    HttpSessionSecurityContextRepository securityContexts() {
+        var repository = new HttpSessionSecurityContextRepository();
+        repository.setDisableUrlRewriting(true);
+        return repository;
+    }
+
+    @Bean
+    AuthenticationManager authenticationManager(AuthenticationProvider identityProvider) {
+        return new ProviderManager(identityProvider);
+    }
+
+    @Bean
+    SessionAuthenticationStrategy sessionAuthenticationStrategy(HttpSessionCsrfTokenRepository csrfTokens) {
+        return new CompositeSessionAuthenticationStrategy(List.of(new ChangeSessionIdAuthenticationStrategy(),
+                new CsrfAuthenticationStrategy(csrfTokens)));
+    }
+
+    @Bean
+    SecurityFilterChain securityFilterChain(HttpSecurity http, Problems problems, RateLimits limits,
+                                            HttpSessionCsrfTokenRepository csrfTokens,
+                                            HttpSessionSecurityContextRepository contexts,
+                                            org.springframework.core.env.Environment environment,
+                                            @Value("${anvaya.security.public-origin:}") String publicOrigin,
+                                            @Value("${anvaya.security.absolute-session-lifetime:12h}") Duration absoluteLifetime,
+                                            @Value("${anvaya.security.auth-ip-limit:60}") int authLimit,
+                                            @Value("${anvaya.security.auth-ip-window:1m}") Duration authWindow,
+                                            @Value("${anvaya.security.sign-in-ip-limit:30}") int signInLimit,
+                                            @Value("${anvaya.security.sign-in-ip-window:15m}") Duration signInWindow,
+                                            @Value("${anvaya.security.register-ip-limit:5}") int registerLimit,
+                                            @Value("${anvaya.security.register-ip-window:1h}") Duration registerWindow) throws Exception {
+        if (environment.acceptsProfiles(org.springframework.core.env.Profiles.of("prod")) && publicOrigin.isBlank()) {
+            throw new IllegalArgumentException("Production public origin is required");
+        }
         return http
+                .securityContext(context -> context.securityContextRepository(contexts).requireExplicitSave(true))
+                .csrf(csrf -> csrf.csrfTokenRepository(csrfTokens).csrfTokenRequestHandler(new CsrfTokenRequestHandler() {
+                    private final XorCsrfTokenRequestAttributeHandler delegate = new XorCsrfTokenRequestAttributeHandler();
+                    @Override public void handle(jakarta.servlet.http.HttpServletRequest request, jakarta.servlet.http.HttpServletResponse response,
+                                                 java.util.function.Supplier<CsrfToken> token) {
+                        delegate.handle(request, response, token);
+                    }
+                    @Override public String resolveCsrfTokenValue(jakarta.servlet.http.HttpServletRequest request, CsrfToken token) {
+                        if (java.util.Collections.list(request.getHeaders(token.getHeaderName())).size() != 1) return null;
+                        return delegate.resolveCsrfTokenValue(request, token);
+                    }
+                }))
+                .requestCache(cache -> cache.disable())
+                .logout(logout -> logout.disable())
+                .addFilterBefore(new AuthRequestFilter(problems, limits, publicOrigin, absoluteLifetime,
+                        authLimit, authWindow, signInLimit, signInWindow, registerLimit, registerWindow), CsrfFilter.class)
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(EndpointRequest.to(HealthEndpoint.class)).permitAll()
                         .requestMatchers(EndpointRequest.toAnyEndpoint()).denyAll()
-                        .requestMatchers(HttpMethod.GET, "/", "/index.html", "/assets/**").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/", "/index.html", "/assets/**", "/sign-in", "/register", "/workspace").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/auth/csrf").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/auth/register", "/api/v1/auth/sign-in").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/auth/me").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/auth/sign-out").authenticated()
                         .anyRequest().denyAll())
                 .exceptionHandling(errors -> errors.accessDeniedHandler((request, response, failure) -> {
                     if (request.getRequestURI().startsWith("/api/v1/")) {
@@ -30,7 +95,7 @@ public class SecurityConfiguration {
                     }
                 }).authenticationEntryPoint((request, response, failure) -> {
                     if (request.getRequestURI().startsWith("/api/v1/")) {
-                        problems.write(request, response, Problems.Code.FORBIDDEN);
+                        problems.write(request, response, Problems.Code.AUTHENTICATION_REQUIRED);
                     } else {
                         response.sendError(403);
                     }

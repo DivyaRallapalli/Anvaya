@@ -1,10 +1,14 @@
 import { expect, test } from '@playwright/test';
 
 test('application shell is responsive and keyboard accessible', async ({ page }) => {
+  await page.route('**/api/v1/auth/me', route => route.fulfill({ status: 401, contentType: 'application/problem+json',
+    headers: { 'X-Request-ID': 'ca865a94-b4b3-4103-8847-c280807b9478' },
+    json: { type: 'https://anvaya.example/problems/authentication-required', title: 'Unauthorized', status: 401,
+      code: 'AUTHENTICATION_REQUIRED', requestId: 'ca865a94-b4b3-4103-8847-c280807b9478' } }));
   await page.goto('/');
   await expect(page).toHaveTitle('Anvaya');
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Collections, made clearer.');
-  await expect(page.getByRole('main')).toContainText('Engineering preview');
+  await expect(page.getByRole('heading', { name: 'Sign in to Anvaya' })).toBeVisible();
   await page.keyboard.press('Tab');
   const home = page.getByRole('link', { name: 'Anvaya home' });
   await expect(home).toBeFocused();
