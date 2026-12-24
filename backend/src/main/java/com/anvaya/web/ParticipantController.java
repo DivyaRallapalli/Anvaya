@@ -69,18 +69,18 @@ class ParticipantController {
         return problems.response(request, Problems.Code.RESOURCE_NOT_FOUND, List.of());
     }
 
-    private static long owner() { return CollectorPrincipal.current().id(); }
+    static long owner() { return CollectorPrincipal.current().id(); }
 
-    private static long id(String value) {
+    static long id(String value) {
         try { return ApiValues.positive(value); }
         catch (IllegalArgumentException | ArithmeticException failure) { throw ApiInputException.malformed(); }
     }
 
-    private static void noQuery(HttpServletRequest request) {
+    static void noQuery(HttpServletRequest request) {
         if (request.getQueryString() != null) throw ApiInputException.malformed();
     }
 
-    private static void emptyBody(HttpServletRequest request) throws IOException {
+    static void emptyBody(HttpServletRequest request) throws IOException {
         if (request.getInputStream().read() != -1) throw ApiInputException.malformed();
     }
 

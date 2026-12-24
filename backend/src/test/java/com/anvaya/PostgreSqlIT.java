@@ -203,6 +203,110 @@ class PostgreSqlIT {
     }
 
     @Test
+    void groupContractsOwnershipAndMembershipConcurrency() throws Exception {
+        var get = org.springframework.http.HttpMethod.GET;
+        var post = org.springframework.http.HttpMethod.POST;
+        var put = org.springframework.http.HttpMethod.PUT;
+        var delete = org.springframework.http.HttpMethod.DELETE;
+        String path = "/api/v1/groups";
+        var owner = participantCollector();
+        var other = participantCollector();
+        var input = Map.of("name", "Reusable roster");
+        var noCsrf = new BrowserSession(owner.cookie(), null);
+        problem(authHttp(path, get, null, null, null), 401, "AUTHENTICATION_REQUIRED");
+        problem(authHttp(path, post, noCsrf, input, origin()), 403, "CSRF_INVALID");
+        problem(authHttp(path, post, owner, Map.of("name", "　"), origin()), 422, "VALIDATION_FAILED");
+        problem(authHttp(path, post, owner, Map.of("name", "x".repeat(121)), origin()), 422, "VALIDATION_FAILED");
+        problem(authHttp(path, post, owner, Map.of("name", 12), origin()), 400, "MALFORMED_REQUEST");
+        var created = authHttp(path, post, owner, input, origin());
+        assertThat(created.getStatusCode().value()).isEqualTo(201);
+        var group = json.readTree(created.getBody());
+        String id = group.get("id").asText();
+        String detail = path + "/" + id;
+        assertThat(created.getHeaders().getLocation().toString()).isEqualTo(detail);
+        assertThat(group.get("memberCount").asText()).isEqualTo("0");
+        assertThat(group.size()).isEqualTo(5);
+        assertThat(json.readTree(authHttp(detail, get, owner, null, null).getBody())).isEqualTo(group);
+        var second = json.readTree(authHttp(path, post, owner, input, origin()).getBody()).get("id").asText();
+        var foreign = json.readTree(authHttp(path, post, other, input, origin()).getBody()).get("id").asText();
+        var list = json.readTree(authHttp(path + "?size=1", get, owner, null, null).getBody());
+        assertThat(list.get("totalItems").asText()).isEqualTo("2");
+        assertThat(list.get("items").get(0).get("id").asText()).isEqualTo(id);
+        assertThat(json.readTree(authHttp(path + "?page=1&size=1", get, owner, null, null).getBody())
+                .get("items").get(0).get("id").asText()).isEqualTo(second);
+        assertThat(json.readTree(authHttp(path, get, other, null, null).getBody()).get("totalItems").asText()).isEqualTo("1");
+        problem(authHttp(path + "?size=101", get, owner, null, null), 400, "MALFORMED_REQUEST");
+        problem(authHttp(path + "/01", get, owner, null, null), 400, "MALFORMED_REQUEST");
+        problem(authHttp(detail, get, other, null, null), 404, "RESOURCE_NOT_FOUND");
+        problem(authHttp(detail + "/members", get, other, null, null), 404, "RESOURCE_NOT_FOUND");
+        String participants = "/api/v1/participants";
+        String p = json.readTree(authHttp(participants, post, owner, Map.of("name", "Roster person"), origin()).getBody()).get("id").asText();
+        String p2 = json.readTree(authHttp(participants, post, owner, Map.of("name", "Second person"), origin()).getBody()).get("id").asText();
+        String foreignP = json.readTree(authHttp(participants, post, other, Map.of("name", "Other person"), origin()).getBody()).get("id").asText();
+        String member = detail + "/members/" + p;
+        for (var method : List.of(put, delete)) {
+            problem(authHttp(member, method, null, null, origin()), 401, "AUTHENTICATION_REQUIRED");
+            problem(authHttp(member, method, noCsrf, null, origin()), 403, "CSRF_INVALID");
+            problem(authHttp(member, method, other, null, origin()), 404, "RESOURCE_NOT_FOUND");
+            problem(authHttp(detail + "/members/" + foreignP, method, owner, null, origin()), 404, "RESOURCE_NOT_FOUND");
+            problem(authHttp(path + "/" + foreign + "/members/" + p, method, owner, null, origin()), 404, "RESOURCE_NOT_FOUND");
+            problem(authHttp(detail + "/members/9223372036854775807", method, owner, null, origin()), 404, "RESOURCE_NOT_FOUND");
+        }
+        problem(authHttp(member, put, owner, Map.of(), origin()), 400, "MALFORMED_REQUEST");
+        var barrier = new java.util.concurrent.CyclicBarrier(2);
+        try (var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            java.util.concurrent.Future<org.springframework.http.ResponseEntity<String>> a;
+            java.util.concurrent.Future<org.springframework.http.ResponseEntity<String>> b;
+            // Hold the group row while both HTTP commands reach their pessimistic lock.
+            try (var gate = source(postgres.getDatabaseName(), MIGRATION, MIGRATION_PASSWORD).getConnection()) {
+                gate.setAutoCommit(false);
+                try (var lock = gate.prepareStatement("select id from participant_group where id=? for update")) {
+                    lock.setLong(1, Long.parseLong(id));
+                    lock.executeQuery().close();
+                }
+                a = executor.submit(() -> { barrier.await(); return authHttp(member, put, owner, null, origin()); });
+                b = executor.submit(() -> { barrier.await(); return authHttp(member, put, owner, null, origin()); });
+                long deadline = System.nanoTime() + java.time.Duration.ofSeconds(10).toNanos();
+                int waiting = 0;
+                while (waiting < 2 && System.nanoTime() < deadline) {
+                    waiting = jdbc.queryForObject("""
+                            select count(*) from pg_stat_activity
+                            where usename = 'test_runtime' and wait_event_type = 'Lock'
+                              and query like '%participant_group%' and query like '%for%update%'
+                            """, Integer.class);
+                    if (waiting < 2) Thread.sleep(20);
+                }
+                assertThat(waiting).isEqualTo(2);
+                gate.commit();
+            }
+            var first = a.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            var secondResponse = b.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(List.of(first.getStatusCode().value(), secondResponse.getStatusCode().value())).containsExactlyInAnyOrder(201, 200);
+            assertThat(json.readTree(first.getBody())).isEqualTo(json.readTree(secondResponse.getBody()));
+            assertThat(json.readTree(first.getBody())).isEqualTo(json.readTree(authHttp(member, put, owner, null, origin()).getBody()));
+        }
+        assertThat(authHttp(detail + "/members/" + p2, put, owner, null, origin()).getStatusCode().value()).isEqualTo(201);
+        assertThat(authHttp(path + "/" + second + "/members/" + p, put, owner, null, origin()).getStatusCode().value()).isEqualTo(201);
+        assertThat(json.readTree(authHttp(detail, get, owner, null, null).getBody()).get("memberCount").asText()).isEqualTo("2");
+        var members = json.readTree(authHttp(detail + "/members?size=1", get, owner, null, null).getBody());
+        assertThat(members.get("totalItems").asText()).isEqualTo("2");
+        assertThat(members.get("items").get(0).get("id").asText()).isEqualTo(p);
+        assertThat(json.readTree(authHttp(detail + "/members?page=1&size=1", get, owner, null, null).getBody())
+                .get("items").get(0).get("id").asText()).isEqualTo(p2);
+        assertThat(authHttp(path + "/" + second + "/members/" + p2, delete, owner, null, origin()).getStatusCode().value()).isEqualTo(204);
+        for (int i = 0; i < 2; i++) {
+            var removed = authHttp(member, delete, owner, null, origin());
+            assertThat(removed.getStatusCode().value()).isEqualTo(204);
+            assertThat(removed.getBody()).isNull();
+        }
+        assertThat(json.readTree(authHttp(detail, get, owner, null, null).getBody()).get("memberCount").asText()).isEqualTo("1");
+        assertThat(json.readTree(authHttp(path + "/" + second, get, owner, null, null).getBody()).get("memberCount").asText()).isEqualTo("1");
+        assertThat(authHttp(participants + "/" + p, get, owner, null, null).getStatusCode().value()).isEqualTo(200);
+        assertThat(jdbc.queryForObject("select count(*) from group_membership where group_id=? and participant_id=?",
+                Long.class, Long.parseLong(id), Long.parseLong(p))).isZero();
+    }
+
+    @Test
     void concurrentRegistrationAndSessionLifecycleThroughRealHttp() throws Exception {
         var post = org.springframework.http.HttpMethod.POST;
         var get = org.springframework.http.HttpMethod.GET;

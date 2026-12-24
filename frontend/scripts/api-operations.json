@@ -57,37 +57,37 @@
     "id": "createGroup",
     "method": "POST",
     "path": "/api/v1/groups",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "listGroups",
     "method": "GET",
     "path": "/api/v1/groups",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "getGroup",
     "method": "GET",
     "path": "/api/v1/groups/{g}",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "listMembers",
     "method": "GET",
     "path": "/api/v1/groups/{g}/members",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "addMember",
     "method": "PUT",
     "path": "/api/v1/groups/{g}/members/{p}",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "removeMember",
     "method": "DELETE",
     "path": "/api/v1/groups/{g}/members/{p}",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "createCollection",

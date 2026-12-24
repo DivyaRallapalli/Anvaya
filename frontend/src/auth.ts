@@ -1,3 +1,4 @@
+import { group, groupPage, membership } from './groups';
 import { participant, participantPage } from './participants';
 import type { ParticipantInput } from './participants';
 import { ApiError, collectorClient } from './api';
@@ -37,7 +38,31 @@ export function authClient(onSessionExpired: () => void) {
     const response = await request('/api/v1/auth/csrf', { decode: csrfBootstrap, signal });
     csrf = response.token;
   }
+  async function rosterWrite<T>(path: `/api/v1/${string}`, method: 'POST' | 'PUT' | 'DELETE',
+    decode: (value: unknown) => T, signal?: AbortSignal, body?: unknown) {
+    if (!csrf) await refresh(signal);
+    try {
+      return await request(path, { method, decode, signal, body });
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.problem?.code === 'CSRF_INVALID') await refresh(signal);
+      throw failure;
+    }
+  }
   return {
+    listGroups: (page: number, signal?: AbortSignal) =>
+      request(`/api/v1/groups?page=${page}&size=25`, { decode: groupPage, signal }),
+    getGroup: (id: string, signal?: AbortSignal) =>
+      request(`/api/v1/groups/${id}`, { decode: group, signal }),
+    listMembers: (id: string, page: number, signal?: AbortSignal) =>
+      request(`/api/v1/groups/${id}/members?page=${page}&size=25`, { decode: participantPage, signal }),
+    createGroup: (name: string, signal?: AbortSignal) =>
+      rosterWrite('/api/v1/groups', 'POST', group, signal, { name }),
+    addMember: (id: string, participant: string, signal?: AbortSignal) =>
+      rosterWrite(`/api/v1/groups/${id}/members/${participant}`, 'PUT', membership, signal),
+    removeMember: (id: string, participant: string, signal?: AbortSignal) =>
+      rosterWrite(`/api/v1/groups/${id}/members/${participant}`, 'DELETE', value => {
+        if (value !== undefined) throw new Error('Expected an empty response');
+      }, signal),
     me: (signal?: AbortSignal) => request('/api/v1/auth/me', { decode: account, signal }),
     refresh,
     listParticipants: (page: number, signal?: AbortSignal) =>

@@ -1,0 +1,51 @@
+import { expect, test } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
+
+test.use({ trace: 'off' });
+
+test('group creation and reusable membership persist across reloads', async ({ page }) => {
+  test.skip(process.env.ANVAYA_LIVE_TEST !== '1', 'Requires running backend and PostgreSQL');
+  const base = process.env.ANVAYA_PACKAGED_TEST === '1'
+    ? `http://127.0.0.1:${process.env.ANVAYA_LOCAL_API_PORT ?? '8080'}` : '';
+  const password = `Fictional passphrase ${randomUUID()}`;
+  await page.goto(`${base}/register`);
+  await page.getByLabel('Display name').fill('Fictional collector');
+  await page.getByLabel('Email').fill(`group-${randomUUID()}@example.test`);
+  await page.getByLabel('Password', { exact: true }).fill(password);
+  await page.getByRole('button', { name: 'Create account' }).click();
+  await expect(page.getByText('Account created.')).toBeVisible();
+  await page.getByLabel('Password', { exact: true }).fill(password);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByRole('button', { name: 'Add participant' }).click();
+  await page.getByLabel('Name', { exact: true }).fill('Fictional roster member');
+  await page.getByRole('button', { name: 'Save participant' }).click();
+  await expect(page.getByText('Participant created.')).toBeVisible();
+  await page.getByRole('button', { name: 'Groups', exact: true }).click();
+  await page.getByRole('button', { name: 'Create group' }).click();
+  await page.getByRole('button', { name: 'Save group' }).click();
+  await expect(page.getByLabel('Group name')).toHaveAttribute('aria-invalid', 'true');
+  await page.getByLabel('Group name').fill('Reusable roster');
+  await page.getByLabel('Group name').press('Enter');
+  await expect(page.getByText('Group created.')).toBeVisible();
+  await expect(page.getByText('No members yet.')).toBeVisible();
+  const choice = page.getByLabel('Select participant');
+  const value = await choice.locator('option').nth(1).getAttribute('value');
+  await choice.selectOption(value!);
+  await page.getByRole('button', { name: 'Add to group' }).click();
+  await expect(page.getByText('Participant included in group.')).toBeVisible();
+  await expect(page.getByRole('button', { name: /Remove Fictional roster member/ })).toBeVisible();
+  await choice.selectOption(value!);
+  await page.getByRole('button', { name: 'Add to group' }).click();
+  await expect(page.getByRole('button', { name: /Remove Fictional roster member/ })).toHaveCount(1);
+  await page.reload();
+  await page.getByRole('button', { name: 'Groups', exact: true }).click();
+  await page.getByRole('button', { name: 'Reusable roster · 1 members' }).click();
+  await page.getByRole('button', { name: /Remove Fictional roster member/ }).click();
+  await expect(page.getByText('Participant removed from group.')).toBeVisible();
+  await expect(page.getByText('No members yet.')).toBeVisible();
+  await page.getByRole('button', { name: 'Back to groups' }).click();
+  await expect(page.getByRole('button', { name: 'Reusable roster · 0 members' })).toBeVisible();
+  await page.getByRole('button', { name: 'Participants', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Fictional roster member' })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});

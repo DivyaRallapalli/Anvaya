@@ -60,3 +60,8 @@ th, td { padding: .75rem; border-bottom: 1px solid var(--border); }
 .participant-pagination { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; margin-top: 1rem; }
 .participant-directory dd { margin: .25rem 0 1rem; }
 .participant-directory dt { font-weight: 600; }
+.group-members { padding: 0; list-style: none; display: grid; gap: .5rem; }
+.group-members li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; padding: .5rem 0; border-bottom: 1px solid var(--border); }
+.field select { width: 100%; min-height: 44px; font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--border); border-radius: .4rem; padding: .65rem; }
+select:focus-visible { outline: 3px solid #a04e29; outline-offset: 4px; }
+nav button[aria-pressed="false"] { background: var(--surface); color: var(--accent); }

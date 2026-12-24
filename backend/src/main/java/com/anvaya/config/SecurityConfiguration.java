@@ -90,6 +90,10 @@ public class SecurityConfiguration {
                         .requestMatchers(HttpMethod.GET, "/api/v1/participants", "/api/v1/participants/{p}").authenticated()
                         .requestMatchers(HttpMethod.POST, "/api/v1/participants").authenticated()
                         .requestMatchers(HttpMethod.PUT, "/api/v1/participants/{p}").authenticated()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/groups", "/api/v1/groups/{g}", "/api/v1/groups/{g}/members").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/groups").authenticated()
+                        .requestMatchers(HttpMethod.PUT, "/api/v1/groups/{g}/members/{p}").authenticated()
+                        .requestMatchers(HttpMethod.DELETE, "/api/v1/groups/{g}/members/{p}").authenticated()
                         .anyRequest().denyAll())
                 .exceptionHandling(errors -> errors.accessDeniedHandler((request, response, failure) -> {
                     if (request.getRequestURI().startsWith("/api/v1/")) {

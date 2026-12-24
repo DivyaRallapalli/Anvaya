@@ -3,6 +3,7 @@ import type { FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
 import { AppShell, Button, ErrorState, Field, Loading, Status } from './ui';
+import { GroupDirectory } from './GroupDirectory';
 import { ParticipantDirectory } from './ParticipantDirectory';
 import { ApiError } from './api';
 import { authClient } from './auth';
@@ -28,6 +29,17 @@ function errorMessage(failure: unknown): string {
     case 'COMMAND_OUTCOME_UNKNOWN': return 'The result is uncertain. Check whether you can sign in before creating another account.';
     default: return failure.kind === 'network' ? 'Connection lost. Check your connection and account state before trying again.' : 'The request could not be completed. Please try again.';
   }
+}
+
+function WorkspaceRoster({ client }: { client: ReturnType<typeof authClient> }) {
+  const [section, setSection] = useState<'participants' | 'groups'>('participants');
+  return <>
+    <nav className="participant-pagination" aria-label="Workspace sections">
+      <Button aria-pressed={section === 'participants'} onClick={() => setSection('participants')}>Participants</Button>
+      <Button aria-pressed={section === 'groups'} onClick={() => setSection('groups')}>Groups</Button>
+    </nav>
+    {section === 'participants' ? <ParticipantDirectory client={client} /> : <GroupDirectory client={client} />}
+  </>;
 }
 
 function App() {
@@ -165,7 +177,7 @@ function App() {
         <Button disabled={busy} onClick={() => void signOut()}>{busy ? 'Signing out…' : 'Sign out'}</Button>
       </div>
       {error && <ErrorState>{error}</ErrorState>}
-      <ParticipantDirectory key={account.id} client={client} />
+      <WorkspaceRoster key={account.id} client={client} />
     </section>
   </AppShell>;
   const registration = mode === 'register';
