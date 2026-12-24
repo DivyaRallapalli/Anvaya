@@ -1,6 +1,7 @@
 package com.anvaya.participants.internal;
 
 import java.time.Instant;
+import java.util.List;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -17,6 +18,12 @@ interface MembershipRepository extends JpaRepository<GroupMembership, GroupMembe
             order by p.id
             """)
     Page<Participant> members(long collector, long group, Pageable pageable);
+
+    @Query("select m.id.participantId from GroupMembership m where m.id.collectorId = :collector and m.id.groupId = :group order by m.id.participantId")
+    List<Long> rosterIds(long collector, long group, Pageable pageable);
+
+    @Query("select m.id.participantId from GroupMembership m where m.id.collectorId = :collector and m.id.groupId = :group and m.id.participantId in :ids")
+    List<Long> selectedIds(long collector, long group, List<Long> ids);
 
     // Target only the membership primary key. A duplicate is a successful replay,
     // without aborting the transaction or suppressing unrelated constraint violations.

@@ -93,25 +93,26 @@
     "id": "createCollection",
     "method": "POST",
     "path": "/api/v1/collections",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "listCollections",
     "method": "GET",
     "path": "/api/v1/collections",
-    "implemented": false
+    "implemented": true,
+    "coverage": "draft-only"
   },
   {
     "id": "editDraft",
     "method": "PUT",
     "path": "/api/v1/collections/{c}/draft",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "previewCollection",
     "method": "GET",
     "path": "/api/v1/collections/{c}/preview",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "activateCollection",
@@ -123,7 +124,8 @@
     "id": "getCollection",
     "method": "GET",
     "path": "/api/v1/collections/{c}",
-    "implemented": false
+    "implemented": true,
+    "coverage": "draft-only"
   },
   {
     "id": "listObligations",

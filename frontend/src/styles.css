@@ -65,3 +65,24 @@ th, td { padding: .75rem; border-bottom: 1px solid var(--border); }
 .field select { width: 100%; min-height: 44px; font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--border); border-radius: .4rem; padding: .65rem; }
 select:focus-visible { outline: 3px solid #a04e29; outline-offset: 4px; }
 nav button[aria-pressed="false"] { background: var(--surface); color: var(--accent); }
+
+.collection-choice {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  overflow-wrap: anywhere;
+}
+.collection-choice input, input[type="radio"] {
+  width: auto;
+  min-height: auto;
+}
+.participant-directory fieldset {
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  margin: 0 0 1rem;
+}
+.participant-directory fieldset legend {
+  font-weight: 600;
+  margin-bottom: 0.5rem;
+}

@@ -1,0 +1,31 @@
+package com.anvaya.collections.api;
+
+import com.fasterxml.jackson.annotation.JsonInclude;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+
+public interface CollectionAccess {
+    record Terms(String title, long amountPaise, LocalDate dueDate) {}
+    @JsonInclude(JsonInclude.Include.ALWAYS)
+    record Collection(String id, String groupId, String title, String amountPaise, LocalDate dueDate,
+                      String currency, String status, String draftVersion, Instant createdAt, Instant updatedAt,
+                      Instant activatedAt, int selectedParticipantCount, String projectedExpectedPaise, Object totals) {}
+    record Page(List<Collection> items, int page, int size, String totalItems) {}
+    record Participant(String id, String name, boolean currentGroupMember) {}
+    record Issue(String field, String code, String message) {}
+    record Preview(String collectionId, String draftVersion, String title, String amountPaise, LocalDate dueDate,
+                   String currency, List<Participant> participants, int participantCount, String projectedExpectedPaise,
+                   boolean canActivate, List<Issue> validationIssues) {}
+    enum Reason { RESOURCE_NOT_FOUND, STALE_DRAFT_VERSION, COLLECTION_ACTIVATED, INVALID_PARTICIPANT_SELECTION }
+    class Rejection extends RuntimeException {
+        private final Reason reason;
+        public Rejection(Reason reason) { super(reason.name()); this.reason = reason; }
+        public Reason reason() { return reason; }
+    }
+    Collection create(long owner, long group, Terms terms, List<Long> ids);
+    Collection edit(long owner, long id, long version, Terms terms, List<Long> ids);
+    Collection get(long owner, long id);
+    Page list(long owner, int page, int size, boolean activated);
+    Preview preview(long owner, long id);
+}

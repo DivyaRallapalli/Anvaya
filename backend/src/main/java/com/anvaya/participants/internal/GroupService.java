@@ -5,9 +5,12 @@ import com.anvaya.participants.api.ParticipantAccess;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Optional;
+import java.util.List;
+import java.util.HashSet;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
@@ -72,6 +75,29 @@ class GroupService implements GroupAccess {
         if (memberships.remove(new GroupMembership.Key(collector, group, participant)) == 1)
             locked.orElseThrow().touch(now());
         return true;
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean lockRoster(long collector, long group) {
+        return groups.lockOwned(collector, group).isPresent();
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public List<Long> rosterIds(long collector, long group, int limit) {
+        return memberships.rosterIds(collector, group, PageRequest.of(0, limit));
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public List<SelectedMember> selectedMembers(long collector, long group, List<Long> ids, boolean lockParticipants) {
+        if (ids.isEmpty()) return List.of();
+        var selected = lockParticipants
+                ? participants.lockSelected(collector, ids)
+                : participants.findByCollectorIdAndIdInOrderByIdAsc(collector, ids);
+        var current = new HashSet<>(memberships.selectedIds(collector, group, ids));
+        return selected.stream().map(value -> new SelectedMember(value.id(), value.name(), current.contains(value.id()))).toList();
     }
 
     private Group dto(long collector, ParticipantGroup group) {

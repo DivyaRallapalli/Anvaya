@@ -21,7 +21,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 })
 @AutoConfigureMockMvc
 @org.springframework.context.annotation.Import({com.anvaya.identity.internal.IdentitySmokeConfiguration.class,
-        com.anvaya.participants.internal.ParticipantSmokeConfiguration.class})
+        com.anvaya.participants.internal.ParticipantSmokeConfiguration.class,
+        com.anvaya.collections.internal.CollectionSmokeConfiguration.class})
 class ApplicationContextTest {
     @Autowired
     MockMvc mvc;

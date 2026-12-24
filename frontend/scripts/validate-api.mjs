@@ -73,4 +73,8 @@ assert.equal(operations.length, 38);
 const manifest = JSON.parse(readFileSync(new URL('./api-operations.json', import.meta.url), 'utf8'));
 assert.deepEqual(manifest.map(({ id, method, path }) => ({ id, method, path })), operations);
 assert(manifest.every(operation => typeof operation.implemented === 'boolean'));
-console.log(`OpenAPI 3.1 validated. ${operations.length} approved operations, ${manifest.filter(operation => operation.implemented).length} marked implemented.`);
+assert(manifest.every(operation => operation.coverage === undefined ||
+  (operation.implemented && operation.coverage === 'draft-only' && ['listCollections', 'getCollection'].includes(operation.id))));
+const partial = manifest.filter(operation => operation.coverage === 'draft-only').length;
+const complete = manifest.filter(operation => operation.implemented && !operation.coverage).length;
+console.log(`OpenAPI 3.1 validated. ${operations.length} approved operations, ${complete} complete, ${partial} draft-only.`);

@@ -307,6 +307,182 @@ class PostgreSqlIT {
     }
 
     @Test
+    void collectionDraftContractsAndExactProjection() throws Exception {
+        var get = org.springframework.http.HttpMethod.GET;
+        var post = org.springframework.http.HttpMethod.POST;
+        var put = org.springframework.http.HttpMethod.PUT;
+        var delete = org.springframework.http.HttpMethod.DELETE;
+        String path = "/api/v1/collections";
+        var owner = participantCollector();
+        var other = participantCollector();
+        var noCsrf = new BrowserSession(owner.cookie(), null);
+        String group = json.readTree(authHttp("/api/v1/groups", post, owner, Map.of("name", "Collection roster"), origin()).getBody()).get("id").asText();
+        String foreignGroup = json.readTree(authHttp("/api/v1/groups", post, other, Map.of("name", "Foreign roster"), origin()).getBody()).get("id").asText();
+        String participants = "/api/v1/participants";
+        String a = json.readTree(authHttp(participants, post, owner, Map.of("name", "First"), origin()).getBody()).get("id").asText();
+        String b = json.readTree(authHttp(participants, post, owner, Map.of("name", "Second"), origin()).getBody()).get("id").asText();
+        String c = json.readTree(authHttp(participants, post, owner, Map.of("name", "New"), origin()).getBody()).get("id").asText();
+        String foreign = json.readTree(authHttp(participants, post, other, Map.of("name", "Foreign"), origin()).getBody()).get("id").asText();
+        String members = "/api/v1/groups/" + group + "/members/";
+        for (String id : List.of(a, b)) assertThat(authHttp(members + id, put, owner, null, origin()).getStatusCode().value()).isEqualTo(201);
+        var input = new java.util.HashMap<String, Object>(Map.of("groupId", group, "title", "First cycle",
+                "amountPaise", Long.toString(Long.MAX_VALUE), "dueDate", "2020-02-29"));
+        problem(authHttp(path, get, null, null, null), 401, "AUTHENTICATION_REQUIRED");
+        problem(authHttp(path, post, noCsrf, input, origin()), 403, "CSRF_INVALID");
+        var invalid = new java.util.HashMap<>(input);
+        invalid.put("groupId", foreignGroup);
+        problem(authHttp(path, post, owner, invalid, origin()), 404, "RESOURCE_NOT_FOUND");
+        invalid = new java.util.HashMap<>(input);
+        for (Object amount : List.of("01", "0", "1.2", "9223372036854775808", 100)) {
+            invalid.put("amountPaise", amount);
+            problem(authHttp(path, post, owner, invalid, origin()), amount instanceof Number ? 400 : 422,
+                    amount instanceof Number ? "MALFORMED_REQUEST" : "VALIDATION_FAILED");
+        }
+        invalid = new java.util.HashMap<>(input);
+        invalid.put("participantIds", List.of(a, a));
+        problem(authHttp(path, post, owner, invalid, origin()), 422, "INVALID_PARTICIPANT_SELECTION");
+        for (String id : List.of(c, foreign)) {
+            invalid.put("participantIds", List.of(id));
+            problem(authHttp(path, post, owner, invalid, origin()), 404, "RESOURCE_NOT_FOUND");
+        }
+        var created = authHttp(path, post, owner, input, origin());
+        assertThat(created.getStatusCode().value()).isEqualTo(201);
+        var draft = json.readTree(created.getBody());
+        String id = draft.get("id").asText();
+        String detail = path + "/" + id;
+        assertThat(created.getHeaders().getLocation().toString()).isEqualTo(detail);
+        assertThat(draft.get("draftVersion").asText()).isEqualTo("0");
+        assertThat(draft.get("projectedExpectedPaise").asText()).isEqualTo("18446744073709551614");
+        assertThat(draft.get("selectedParticipantCount").asInt()).isEqualTo(2);
+        assertThat(draft.get("totals").isNull()).isTrue();
+        assertThat(draft.get("activatedAt").isNull()).isTrue();
+        assertThat(json.readTree(authHttp(detail, get, owner, null, null).getBody())).isEqualTo(draft);
+        var first = json.readTree(authHttp(detail + "/preview", get, owner, null, null).getBody());
+        assertThat(first.get("canActivate").asBoolean()).isTrue();
+        assertThat(first.get("projectedExpectedPaise").asText()).isEqualTo("18446744073709551614");
+        assertThat(first.get("participants").get(0).size()).isEqualTo(3);
+        assertThat(authHttp(members + a, delete, owner, null, origin()).getStatusCode().value()).isEqualTo(204);
+        assertThat(authHttp(members + c, put, owner, null, origin()).getStatusCode().value()).isEqualTo(201);
+        var changed = json.readTree(authHttp(detail + "/preview", get, owner, null, null).getBody());
+        assertThat(changed.get("canActivate").asBoolean()).isFalse();
+        assertThat(changed.get("participantCount").asInt()).isEqualTo(2);
+        assertThat(changed.get("participants").get(0).get("id").asText()).isEqualTo(a);
+        assertThat(changed.get("participants").get(0).get("currentGroupMember").asBoolean()).isFalse();
+        assertThat(changed.get("validationIssues").get(0).get("code").asText()).isEqualTo("ROSTER_CHANGED");
+        assertThat(changed.get("draftVersion").asText()).isEqualTo("0");
+        var repeat = authHttp(path, post, owner, input, origin());
+        assertThat(repeat.getStatusCode().value()).isEqualTo(201);
+        var repeatDraft = json.readTree(repeat.getBody());
+        assertThat(repeatDraft.get("id").asText()).isNotEqualTo(id);
+        var repeatPreview = json.readTree(authHttp(path + "/" + repeatDraft.get("id").asText() + "/preview", get, owner, null, null).getBody());
+        assertThat(repeatPreview.get("participants").get(1).get("id").asText()).isEqualTo(c);
+        input.put("participantIds", List.of(c));
+        var subset = authHttp(path, post, owner, input, origin());
+        assertThat(subset.getStatusCode().value()).isEqualTo(201);
+        assertThat(json.readTree(subset.getBody()).get("selectedParticipantCount").asInt()).isEqualTo(1);
+        var update = new java.util.HashMap<String, Object>(Map.of("expectedDraftVersion", "0", "title", "Edited",
+                "amountPaise", "9007199254740993", "dueDate", "2020-01-01", "participantIds", List.of(b)));
+        problem(authHttp(detail, get, other, null, null), 404, "RESOURCE_NOT_FOUND");
+        problem(authHttp(detail + "/preview", get, other, null, null), 404, "RESOURCE_NOT_FOUND");
+        problem(authHttp(detail + "/draft", put, other, update, origin()), 404, "RESOURCE_NOT_FOUND");
+        problem(authHttp(detail + "/draft", put, noCsrf, update, origin()), 403, "CSRF_INVALID");
+        var edited = authHttp(detail + "/draft", put, owner, update, origin());
+        assertThat(edited.getStatusCode().value()).isEqualTo(200);
+        assertThat(json.readTree(edited.getBody()).get("draftVersion").asText()).isEqualTo("1");
+        assertThat(json.readTree(edited.getBody()).get("projectedExpectedPaise").asText()).isEqualTo("9007199254740993");
+        problem(authHttp(detail + "/draft", put, owner, update, origin()), 409, "STALE_DRAFT_VERSION");
+        update.put("expectedDraftVersion", "1");
+        update.put("participantIds", List.of());
+        assertThat(authHttp(detail + "/draft", put, owner, update, origin()).getStatusCode().value()).isEqualTo(200);
+        var empty = json.readTree(authHttp(detail + "/preview", get, owner, null, null).getBody());
+        assertThat(empty.get("participantCount").asInt()).isZero();
+        assertThat(empty.get("projectedExpectedPaise").asText()).isEqualTo("0");
+        assertThat(empty.get("canActivate").asBoolean()).isFalse();
+        assertThat(empty.get("validationIssues").get(0).get("code").asText()).isEqualTo("EMPTY_PARTICIPANT_SELECTION");
+        assertThat(json.readTree(authHttp(path + "?status=DRAFT", get, owner, null, null).getBody()).get("totalItems").asText()).isEqualTo("3");
+        assertThat(json.readTree(authHttp(path, get, other, null, null).getBody()).get("totalItems").asText()).isEqualTo("0");
+        assertThat(jdbc.queryForObject("select count(*) from cycle_selection where cycle_id=?", Long.class, Long.parseLong(id))).isZero();
+        long collector = Long.parseLong(json.readTree(authHttp("me", get, owner, null, null).getBody()).get("id").asText());
+        assertThat(jdbc.queryForObject("select count(*) from payment_obligation where collector_id=?", Long.class, collector)).isZero();
+        assertThat(jdbc.queryForObject("select count(*) from payment_link where collector_id=?", Long.class, collector)).isZero();
+
+        // Two concurrent edits of version 2 must serialize on the group/cycle locks.
+        update.put("expectedDraftVersion", "2");
+        update.put("participantIds", List.of(b));
+        var gate = new java.util.concurrent.CyclicBarrier(2);
+        try (var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var firstEdit = executor.submit(() -> { gate.await(); return authHttp(detail + "/draft", put, owner, update, origin()); });
+            var secondEdit = executor.submit(() -> { gate.await(); return authHttp(detail + "/draft", put, owner, update, origin()); });
+            var firstResult = firstEdit.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            var secondResult = secondEdit.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(List.of(firstResult.getStatusCode().value(), secondResult.getStatusCode().value())).containsExactlyInAnyOrder(200, 409);
+            problem(firstResult.getStatusCode().value() == 409 ? firstResult : secondResult, 409, "STALE_DRAFT_VERSION");
+        }
+        assertThat(json.readTree(authHttp(detail + "/preview", get, owner, null, null).getBody()).get("draftVersion").asText()).isEqualTo("3");
+
+        // Use the migration role to create a fictional ID above JavaScript's safe integer range.
+        long large = 9007199254740993L;
+        migrationJdbc(postgres.getDatabaseName()).update(
+                "insert into participant(id,collector_id,name) overriding system value values (?,?,'Large ID fixture')", large, collector);
+        assertThat(authHttp(members + large, put, owner, null, origin()).getStatusCode().value()).isEqualTo(201);
+        input.put("participantIds", List.of(Long.toString(large)));
+        var largeDraft = authHttp(path, post, owner, input, origin());
+        assertThat(largeDraft.getStatusCode().value()).isEqualTo(201);
+        String largeCycle = json.readTree(largeDraft.getBody()).get("id").asText();
+        var largePreview = json.readTree(authHttp(path + "/" + largeCycle + "/preview", get, owner, null, null).getBody());
+        assertThat(largePreview.get("participants").get(0).get("id").asText()).isEqualTo(Long.toString(large));
+        jdbc.update("""
+                with generated as (
+                    insert into participant(collector_id, name)
+                    select ?, 'Bounded roster fixture' from generate_series(1, 498) returning id
+                )
+                insert into group_membership(collector_id, group_id, participant_id)
+                select ?, ?, id from generated
+                """, collector, collector, Long.parseLong(group));
+        input.remove("participantIds");
+        problem(authHttp(path, post, owner, input, origin()), 422, "INVALID_PARTICIPANT_SELECTION");
+        input.put("participantIds", List.of(b));
+        assertThat(authHttp(path, post, owner, input, origin()).getStatusCode().value()).isEqualTo(201);
+
+        // A membership removal committing while an edit waits for the group lock
+        // must be seen by the edit's fresh READ COMMITTED validation.
+        update.put("expectedDraftVersion", "3");
+        try (var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            java.util.concurrent.Future<org.springframework.http.ResponseEntity<String>> waitingEdit;
+            try (var connection = source(postgres.getDatabaseName(), MIGRATION, MIGRATION_PASSWORD).getConnection()) {
+                connection.setAutoCommit(false);
+                try (var lock = connection.prepareStatement("select id from participant_group where id=? for update")) {
+                    lock.setLong(1, Long.parseLong(group));
+                    lock.executeQuery().close();
+                }
+                waitingEdit = executor.submit(() -> authHttp(detail + "/draft", put, owner, update, origin()));
+                long deadline = System.nanoTime() + java.time.Duration.ofSeconds(10).toNanos();
+                int waiting = 0;
+                while (waiting == 0 && System.nanoTime() < deadline) {
+                    waiting = jdbc.queryForObject("""
+                            select count(*) from pg_stat_activity where usename = 'test_runtime'
+                            and wait_event_type = 'Lock' and query like '%participant_group%' and query like '%for%update%'
+                            """, Integer.class);
+                    if (waiting == 0) Thread.sleep(20);
+                }
+                assertThat(waiting).isPositive();
+                try (var remove = connection.prepareStatement(
+                        "delete from group_membership where collector_id=? and group_id=? and participant_id=?")) {
+                    remove.setLong(1, collector);
+                    remove.setLong(2, Long.parseLong(group));
+                    remove.setLong(3, Long.parseLong(b));
+                    assertThat(remove.executeUpdate()).isEqualTo(1);
+                }
+                connection.commit();
+            }
+            problem(waitingEdit.get(30, java.util.concurrent.TimeUnit.SECONDS), 404, "RESOURCE_NOT_FOUND");
+        }
+        var unchanged = json.readTree(authHttp(detail + "/preview", get, owner, null, null).getBody());
+        assertThat(unchanged.get("draftVersion").asText()).isEqualTo("3");
+        assertThat(unchanged.get("participants").get(0).get("currentGroupMember").asBoolean()).isFalse();
+    }
+
+    @Test
     void concurrentRegistrationAndSessionLifecycleThroughRealHttp() throws Exception {
         var post = org.springframework.http.HttpMethod.POST;
         var get = org.springframework.http.HttpMethod.GET;

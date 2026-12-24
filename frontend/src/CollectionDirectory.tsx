@@ -1,0 +1,240 @@
+import { useEffect, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
+import type { authClient } from './auth';
+import type { Draft, DraftPage, Preview } from './collections';
+import type { GroupPage } from './groups';
+import type { ParticipantPage } from './participants';
+import { ApiError } from './api';
+import { boundedInteger, decimalToPaise, formatInr, istDate, paiseToDecimal } from './precision';
+import { Button, Card, EmptyState, ErrorState, Field, Loading, Status } from './ui';
+
+type Client = ReturnType<typeof authClient>;
+type View = { kind: 'list' } | { kind: 'create' } | { kind: 'detail'; id: string };
+function message(failure: unknown) {
+  if (failure instanceof ApiError) {
+    switch (failure.problem?.code) {
+      case 'STALE_DRAFT_VERSION': return 'This draft has changed. Reload the preview before editing again.';
+      case 'RESOURCE_NOT_FOUND': return 'Collection, group or selected participant is unavailable. Refresh the roster and review your selection.';
+      case 'INVALID_PARTICIPANT_SELECTION': return 'Select at most 500 unique members. Choose a subset for larger rosters.';
+      case 'CSRF_INVALID': return 'Your security token has changed. Submit again.';
+      case 'VALIDATION_FAILED': return 'Check the title, amount, date and selection.';
+      case 'COLLECTION_ACTIVATED': return 'This collection has already been activated.';
+    }
+    if (failure.kind === 'network' || failure.problem?.code === 'COMMAND_OUTCOME_UNKNOWN')
+      return 'The result is uncertain. Return to the directory and check saved drafts before retrying.';
+  }
+  return 'The request could not be completed. Please try again.';
+}
+function Pager({ data, label, onPage }: { data: { page: number; size: number; totalItems: string }; label: string; onPage: (page: number) => void }) {
+  return <nav className="participant-pagination" aria-label={label}>
+    <Button disabled={data.page === 0} onClick={() => onPage(data.page - 1)}>Previous</Button>
+    <span>Page {data.page + 1} · {data.totalItems} total</span>
+    <Button disabled={BigInt(data.page + 1) * BigInt(data.size) >= BigInt(data.totalItems)} onClick={() => onPage(data.page + 1)}>Next</Button>
+  </nav>;
+}
+
+function DraftForm({ client, initial, groupId: fixedGroup, saved, cancel }: {
+  client: Client; initial?: Preview; groupId?: string; saved: (draft: Draft) => void; cancel: () => void;
+}) {
+  const [groupId, setGroupId] = useState(fixedGroup ?? '');
+  const [groups, setGroups] = useState<GroupPage>();
+  const [groupPage, setGroupPage] = useState(0);
+  const [members, setMembers] = useState<ParticipantPage>();
+  const [memberPage, setMemberPage] = useState(0);
+  const [defaultRoster, setDefaultRoster] = useState(!initial);
+  const [chosen, setChosen] = useState(() => new Set(initial?.participants.map(p => p.id)));
+  const [title, setTitle] = useState(initial?.title ?? '');
+  const [amount, setAmount] = useState(initial ? paiseToDecimal(initial.amountPaise) : '');
+  const [date, setDate] = useState(initial?.dueDate ?? '');
+  const [error, setError] = useState('');
+  const [issues, setIssues] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const [stale, setStale] = useState(false);
+  const [rosterLoading, setRosterLoading] = useState(!!groupId);
+  const [groupsLoading, setGroupsLoading] = useState(!fixedGroup);
+  const [retry, setRetry] = useState(0);
+  const pending = useRef<AbortController | null>(null);
+
+  useEffect(() => () => pending.current?.abort(), []);
+  useEffect(() => {
+    if (fixedGroup) return;
+    const controller = new AbortController();
+    client.listGroups(groupPage, controller.signal).then(data => {
+      if (!controller.signal.aborted) setGroups(data);
+    }).catch(failure => { if (!controller.signal.aborted) setError(message(failure)); })
+      .finally(() => { if (!controller.signal.aborted) setGroupsLoading(false); });
+    return () => controller.abort();
+  }, [client, fixedGroup, groupPage, retry]);
+  useEffect(() => {
+    if (!groupId) return;
+    const controller = new AbortController();
+    client.listMembers(groupId, memberPage, controller.signal).then(data => {
+      if (!controller.signal.aborted) setMembers(data);
+    }).catch(failure => { if (!controller.signal.aborted) setError(message(failure)); })
+      .finally(() => { if (!controller.signal.aborted) setRosterLoading(false); });
+    return () => controller.abort();
+  }, [client, groupId, memberPage, retry]);
+
+  function toggle(id: string, checked: boolean) {
+    setChosen(previous => {
+      const next = new Set(previous);
+      if (checked) next.add(id); else next.delete(id);
+      return next;
+    });
+  }
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending.current || stale) return;
+    const errors: Record<string, string> = {};
+    if (!groupId) errors.groupId = 'Select a source group.';
+    if (!title.trim() || [...title].length > 120) errors.title = 'Enter a title of 1–120 characters.';
+    let amountPaise = '';
+    try {
+      if (!/^(0|[1-9][0-9]*)(\.[0-9]{1,2})?$/u.test(amount)) throw new Error();
+      const [whole, fraction = ''] = amount.split('.');
+      amountPaise = decimalToPaise(`${whole}.${fraction.padEnd(2, '0')}`);
+      boundedInteger(amountPaise);
+    } catch { errors.amountPaise = 'Enter a positive INR amount with at most two decimal places within the supported range.'; }
+    try { istDate(date); } catch { errors.dueDate = 'Enter a valid calendar date.'; }
+    if (chosen.size > 500 || (defaultRoster && members && BigInt(members.totalItems) > 500n))
+      errors.participantIds = 'Choose at most 500 participants.';
+    setIssues(errors); setError('');
+    if (Object.keys(errors).length) return;
+    const controller = new AbortController();
+    pending.current = controller; setBusy(true);
+    try {
+      const terms = { title, amountPaise, dueDate: date };
+      const draft = initial
+        ? await client.editDraft(initial.collectionId, { ...terms, expectedDraftVersion: initial.draftVersion, participantIds: [...chosen] }, controller.signal)
+        : await client.createCollection({ ...terms, groupId, ...(defaultRoster ? {} : { participantIds: [...chosen] }) }, controller.signal);
+      if (!controller.signal.aborted) saved(draft);
+    } catch (failure) {
+      if (!controller.signal.aborted) {
+        setError(message(failure));
+        if (failure instanceof ApiError) {
+          setStale(failure.problem?.code === 'STALE_DRAFT_VERSION');
+          setIssues(Object.fromEntries((failure.problem?.errors ?? []).map(issue => [issue.field, issue.message])));
+        }
+      }
+    } finally {
+      pending.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+
+  return <Card title={initial ? 'Edit draft' : 'Create collection'}>
+    {error && <ErrorState>{error}</ErrorState>}
+    <form onSubmit={submit} noValidate>
+      <fieldset disabled={busy || stale}>
+        {!fixedGroup && <div className="field">
+          <label htmlFor="collection-group">Source group</label>
+          {groupsLoading && <Loading>Loading groups…</Loading>}
+          <select id="collection-group" value={groupId} aria-invalid={!!issues.groupId} onChange={event => {
+            setGroupId(event.target.value); setMemberPage(0); setMembers(undefined); setRosterLoading(!!event.target.value);
+            setChosen(new Set()); setDefaultRoster(true);
+          }}>
+            <option value="">Select a group</option>
+            {groupId && !groups?.items.some(group => group.id === groupId) && <option value={groupId}>Selected group</option>}
+            {groups?.items.map(group => <option key={group.id} value={group.id}>{group.name} ({group.memberCount} members)</option>)}
+          </select>
+          {issues.groupId && <ErrorState>{issues.groupId}</ErrorState>}
+          {groups && <Pager data={groups} label="Group pages" onPage={page => { setGroupsLoading(true); setGroupPage(page); }} />}
+          {groups?.totalItems === '0' && <p>Create a reusable group in Groups first.</p>}
+        </div>}
+        <Field label="Collection title" name="title" value={title} onChange={event => setTitle(event.target.value)} required error={issues.title} />
+        <Field label="Amount per participant (INR)" name="amount" inputMode="decimal" required value={amount} onChange={event => setAmount(event.target.value)} error={issues.amountPaise} />
+        <Field label="Due date (IST)" name="dueDate" type="date" required value={date} onChange={event => setDate(event.target.value)} error={issues.dueDate} />
+        {groupId && <fieldset>
+          <legend>Participant selection</legend>
+          {!initial && <>
+            <label><input type="radio" name="selectionMode" checked={defaultRoster} onChange={() => setDefaultRoster(true)} /> Current group roster</label>
+            <label><input type="radio" name="selectionMode" checked={!defaultRoster} onChange={() => setDefaultRoster(false)} /> Choose participants</label>
+          </>}
+          {rosterLoading && <Loading>Loading roster…</Loading>}
+          {members?.items.length === 0 && <p>No current group members.</p>}
+          {members?.items.map(member => <label className="collection-choice" key={member.id}>
+            <input type="checkbox" checked={defaultRoster || chosen.has(member.id)} disabled={defaultRoster}
+              onChange={event => toggle(member.id, event.target.checked)} /> {member.name}
+          </label>)}
+          {members && <Pager data={members} label="Roster pages" onPage={page => { setRosterLoading(true); setMemberPage(page); }} />}
+          {initial?.participants.filter(p => !p.currentGroupMember).map(member => <label className="collection-choice" key={member.id}>
+            <input type="checkbox" checked={chosen.has(member.id)} onChange={event => toggle(member.id, event.target.checked)} /> {member.name} (removed from group)
+          </label>)}
+          {!defaultRoster && <p>{chosen.size} selected</p>}
+          {issues.participantIds && <ErrorState>{issues.participantIds}</ErrorState>}
+        </fieldset>}
+        <Button type="submit" disabled={rosterLoading || groupsLoading}>{busy ? 'Saving…' : 'Save and preview'}</Button>
+      </fieldset>
+      <Button disabled={busy} onClick={cancel}>{stale ? 'Reload preview' : 'Cancel'}</Button>
+      {error && !stale && <Button disabled={busy} onClick={() => { setError(''); setRetry(value => value + 1); }}>Refresh roster</Button>}
+    </form>
+  </Card>;
+}
+
+export function CollectionDirectory({ client }: { client: Client }) {
+  const [view, setView] = useState<View>({ kind: 'list' });
+  const [page, setPage] = useState(0);
+  const [list, setList] = useState<DraftPage>();
+  const [detail, setDetail] = useState<Draft>();
+  const [preview, setPreview] = useState<Preview>();
+  const [editing, setEditing] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (view.kind === 'create') return;
+    const controller = new AbortController();
+    async function load() {
+      if (view.kind === 'list') {
+        const data = await client.listCollections(page, controller.signal);
+        if (!controller.signal.aborted) setList(data);
+      } else if (view.kind === 'detail') {
+        const [draft, reviewed] = await Promise.all([client.getCollection(view.id, controller.signal), client.previewCollection(view.id, controller.signal)]);
+        if (!controller.signal.aborted) { setDetail(draft); setPreview(reviewed); }
+      }
+    }
+    void load().catch(failure => { if (!controller.signal.aborted) setError(message(failure)); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [client, view, page, retry]);
+  function navigate(next: View) {
+    setView(next); setEditing(false); setDetail(undefined); setPreview(undefined);
+    setError(''); setNotice(''); setLoading(next.kind !== 'create');
+  }
+  function refresh() { setEditing(false); setError(''); setLoading(true); setRetry(value => value + 1); }
+  function saved(draft: Draft) { navigate({ kind: 'detail', id: draft.id }); setNotice('Draft saved.'); }
+  return <section className="participant-directory" aria-labelledby="collections-title">
+    <h2 id="collections-title">Collections</h2>
+    {notice && <Status>{notice}</Status>}
+    {error && <ErrorState>{error} <Button onClick={refresh}>Retry</Button></ErrorState>}
+    {view.kind !== 'list' && <Button onClick={() => navigate({ kind: 'list' })}>Back to collections</Button>}
+    {loading && <Loading>Loading collections…</Loading>}
+    {view.kind === 'list' && <>
+      <Button onClick={() => navigate({ kind: 'create' })}>Create collection</Button>
+      {!loading && list?.items.length === 0 && <EmptyState title="No collections yet">Create a draft using a reusable group.</EmptyState>}
+      {list?.items.map(item => <Card key={item.id} title={item.title}>
+        <p>Draft · {item.selectedParticipantCount} participants · {formatInr(item.projectedExpectedPaise)}</p>
+        <Button onClick={() => navigate({ kind: 'detail', id: item.id })}>Review {item.title}</Button>
+      </Card>)}
+      {list && <Pager data={list} label="Collection pages" onPage={next => { setLoading(true); setPage(next); }} />}
+    </>}
+    {view.kind === 'create' && <DraftForm client={client} saved={saved} cancel={() => navigate({ kind: 'list' })} />}
+    {view.kind === 'detail' && detail && preview && !loading && (editing
+      ? <DraftForm client={client} initial={preview} groupId={detail.groupId} saved={saved} cancel={refresh} />
+      : <Card title="Collection preview">
+        <h3>{preview.title}</h3>
+        <p>Draft · Version {preview.draftVersion}</p>
+        <p>Due date (IST) {preview.dueDate}</p>
+        <p>Amount per participant {formatInr(preview.amountPaise)}</p>
+        <p>Selected participants {preview.participantCount}</p>
+        <p>Projected total <strong>{formatInr(preview.projectedExpectedPaise)}</strong></p>
+        {preview.validationIssues.map(issue => <ErrorState key={issue.code}>{issue.message}</ErrorState>)}
+        {preview.participants.length === 0 ? <p>No selected participants.</p> : <ul>
+          {preview.participants.map(member => <li key={member.id}>{member.name}{!member.currentGroupMember && ' (removed from group)'}</li>)}
+        </ul>}
+        <Button onClick={() => setEditing(true)}>Edit draft</Button>
+        <Button onClick={refresh}>Refresh preview</Button>
+      </Card>)}
+  </section>;
+}

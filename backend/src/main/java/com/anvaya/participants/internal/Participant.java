@@ -33,6 +33,9 @@ class Participant {
         updatedAt = now;
     }
 
+    long id() { return id; }
+    String name() { return name; }
+
     ParticipantAccess.Profile profile() {
         return new ParticipantAccess.Profile(id.toString(), name, contactEmail, contactPhone, createdAt, updatedAt);
     }

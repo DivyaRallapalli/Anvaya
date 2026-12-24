@@ -1,3 +1,5 @@
+import { draft, draftPage, preview } from './collections';
+import type { Terms } from './collections';
 import { group, groupPage, membership } from './groups';
 import { participant, participantPage } from './participants';
 import type { ParticipantInput } from './participants';
@@ -49,6 +51,16 @@ export function authClient(onSessionExpired: () => void) {
     }
   }
   return {
+    listCollections: (page: number, signal?: AbortSignal) =>
+      request(`/api/v1/collections?status=DRAFT&page=${page}&size=25`, { decode: draftPage, signal }),
+    getCollection: (id: string, signal?: AbortSignal) =>
+      request(`/api/v1/collections/${id}`, { decode: draft, signal }),
+    previewCollection: (id: string, signal?: AbortSignal) =>
+      request(`/api/v1/collections/${id}/preview`, { decode: preview, signal }),
+    createCollection: (input: Terms & { groupId: string; participantIds?: string[] }, signal?: AbortSignal) =>
+      rosterWrite('/api/v1/collections', 'POST', draft, signal, input),
+    editDraft: (id: string, input: Terms & { expectedDraftVersion: string; participantIds: string[] }, signal?: AbortSignal) =>
+      rosterWrite(`/api/v1/collections/${id}/draft`, 'PUT', draft, signal, input),
     listGroups: (page: number, signal?: AbortSignal) =>
       request(`/api/v1/groups?page=${page}&size=25`, { decode: groupPage, signal }),
     getGroup: (id: string, signal?: AbortSignal) =>

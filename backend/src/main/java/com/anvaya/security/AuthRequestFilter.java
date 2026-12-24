@@ -68,19 +68,22 @@ public final class AuthRequestFilter extends OncePerRequestFilter {
             throws ServletException, IOException {
         String path = request.getRequestURI().substring(request.getContextPath().length());
         String operation = request.getMethod() + " " + path;
-        boolean rosterOperation = operation.matches("(GET|POST) /api/v1/participants")
+        boolean collectorOperation = operation.matches("(GET|POST) /api/v1/participants")
                 || operation.matches("(GET|PUT) /api/v1/participants/[^/]+")
                 || operation.matches("(GET|POST) /api/v1/groups")
                 || operation.matches("GET /api/v1/groups/[^/]+(/members)?")
-                || operation.matches("(PUT|DELETE) /api/v1/groups/[^/]+/members/[^/]+");
-        boolean protectedOperation = PROTECTED.contains(operation) || rosterOperation;
+                || operation.matches("(PUT|DELETE) /api/v1/groups/[^/]+/members/[^/]+")
+                || operation.matches("(GET|POST) /api/v1/collections")
+                || operation.matches("GET /api/v1/collections/[^/]+(/preview)?")
+                || operation.matches("PUT /api/v1/collections/[^/]+/draft");
+        boolean protectedOperation = PROTECTED.contains(operation) || collectorOperation;
         if (!BOOTSTRAP.contains(operation) && !protectedOperation) {
             problems.write(request, response, FORBIDDEN);
             return;
         }
         try {
             String ip = request.getRemoteAddr();
-            if (!rosterOperation) limits.consume("auth-ip:" + ip, authLimit, authWindow);
+            if (!collectorOperation) limits.consume("auth-ip:" + ip, authLimit, authWindow);
             if (operation.equals("POST /api/v1/auth/sign-in")) {
                 limits.consume("signin-ip:" + ip, signInLimit, signInWindow);
             } else if (operation.equals("POST /api/v1/auth/register")) {
@@ -111,7 +114,7 @@ public final class AuthRequestFilter extends OncePerRequestFilter {
             problems.write(request, response, AUTHENTICATION_REQUIRED);
             return;
         }
-        if (rosterOperation) {
+        if (collectorOperation) {
             try {
                 limits.consume("collector:" + ((CollectorPrincipal) authentication.getPrincipal()).id(), collectorLimit, collectorWindow);
             } catch (RateLimits.Throttled failure) {

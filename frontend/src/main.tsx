@@ -3,6 +3,7 @@ import type { FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
 import { AppShell, Button, ErrorState, Field, Loading, Status } from './ui';
+import { CollectionDirectory } from './CollectionDirectory';
 import { GroupDirectory } from './GroupDirectory';
 import { ParticipantDirectory } from './ParticipantDirectory';
 import { ApiError } from './api';
@@ -32,13 +33,14 @@ function errorMessage(failure: unknown): string {
 }
 
 function WorkspaceRoster({ client }: { client: ReturnType<typeof authClient> }) {
-  const [section, setSection] = useState<'participants' | 'groups'>('participants');
+  const [section, setSection] = useState<'participants' | 'groups' | 'collections'>('participants');
   return <>
     <nav className="participant-pagination" aria-label="Workspace sections">
       <Button aria-pressed={section === 'participants'} onClick={() => setSection('participants')}>Participants</Button>
       <Button aria-pressed={section === 'groups'} onClick={() => setSection('groups')}>Groups</Button>
+      <Button aria-pressed={section === 'collections'} onClick={() => setSection('collections')}>Collections</Button>
     </nav>
-    {section === 'participants' ? <ParticipantDirectory client={client} /> : <GroupDirectory client={client} />}
+    {section === 'participants' ? <ParticipantDirectory client={client} /> : section === 'groups' ? <GroupDirectory client={client} /> : <CollectionDirectory client={client} />}
   </>;
 }
 
