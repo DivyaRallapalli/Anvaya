@@ -52,3 +52,11 @@ th, td { padding: .75rem; border-bottom: 1px solid var(--border); }
   .auth-layout .welcome h1 { font-size: clamp(2.4rem, 10vw, 3.5rem); }
   .auth-layout .rule { margin-bottom: 1rem; }
 }
+.participant-directory { margin-top: 2rem; border-top: 1px solid var(--border); padding-top: 1rem; min-width: 0; overflow-wrap: anywhere; }
+.participant-directory h3 { margin-top: 0; }
+.participant-form { margin-top: 1rem; }
+.participant-list { padding: 0; list-style: none; display: grid; gap: .5rem; }
+.participant-list button { width: 100%; text-align: left; background: var(--surface); color: var(--accent); border-color: var(--border); overflow-wrap: anywhere; }
+.participant-pagination { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; margin-top: 1rem; }
+.participant-directory dd { margin: .25rem 0 1rem; }
+.participant-directory dt { font-weight: 600; }

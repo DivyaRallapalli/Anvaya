@@ -33,25 +33,25 @@
     "id": "createParticipant",
     "method": "POST",
     "path": "/api/v1/participants",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "listParticipants",
     "method": "GET",
     "path": "/api/v1/participants",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "getParticipant",
     "method": "GET",
     "path": "/api/v1/participants/{p}",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "updateParticipant",
     "method": "PUT",
     "path": "/api/v1/participants/{p}",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "createGroup",

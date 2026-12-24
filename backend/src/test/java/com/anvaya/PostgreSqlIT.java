@@ -103,7 +103,7 @@ class PostgreSqlIT {
         }
         if (origin != null) headers.add("Origin", origin);
         if (body != null) headers.setContentType(org.springframework.http.MediaType.APPLICATION_JSON);
-        return rest.exchange("http://127.0.0.1:" + port + AUTH + path, method,
+        return rest.exchange("http://127.0.0.1:" + port + (path.startsWith("/") ? path : AUTH + path), method,
                 new org.springframework.http.HttpEntity<>(body == null ? null : json.writeValueAsString(body), headers), String.class);
     }
 
@@ -131,6 +131,75 @@ class PostgreSqlIT {
         var value = json.readTree(response.getBody());
         assertThat(value.get("code").asText()).isEqualTo(code);
         assertThat(value.get("requestId").asText()).isEqualTo(response.getHeaders().getFirst("X-Request-ID"));
+    }
+
+    private BrowserSession participantCollector() throws Exception {
+        var session = bootstrap(null);
+        String email = "participant-" + UUID.randomUUID() + "@example.test";
+        String password = "Fictional passphrase " + UUID.randomUUID();
+        var post = org.springframework.http.HttpMethod.POST;
+        assertThat(authHttp("register", post, session, Map.of("displayName", "Fictional collector",
+                "email", email, "password", password), origin()).getStatusCode().value()).isEqualTo(201);
+        var login = authHttp("sign-in", post, session, Map.of("email", email, "password", password), origin());
+        assertThat(login.getStatusCode().value()).isEqualTo(200);
+        return bootstrap(login.getHeaders().getFirst("Set-Cookie").split(";", 2)[0]);
+    }
+
+    @Test
+    void participantDirectoryContractAndOwnerIsolation() throws Exception {
+        var get = org.springframework.http.HttpMethod.GET;
+        var post = org.springframework.http.HttpMethod.POST;
+        var put = org.springframework.http.HttpMethod.PUT;
+        String path = "/api/v1/participants";
+        var owner = participantCollector();
+        var other = participantCollector();
+        var input = Map.of("name", "Fictional participant", "contactEmail", "fictional@example.test",
+                "contactPhone", "+1 (555) 010-0000");
+        problem(authHttp(path, get, null, null, null), 401, "AUTHENTICATION_REQUIRED");
+        problem(authHttp(path, post, null, input, origin()), 401, "AUTHENTICATION_REQUIRED");
+        problem(authHttp(path, post, new BrowserSession(owner.cookie(), null), input, origin()), 403, "CSRF_INVALID");
+        problem(authHttp(path, post, owner, Map.of(), origin()), 422, "VALIDATION_FAILED");
+        problem(authHttp(path, post, owner, Map.of("name", "　"), origin()), 422, "VALIDATION_FAILED");
+        problem(authHttp(path, post, owner, Map.of("name", "x".repeat(121)), origin()), 422, "VALIDATION_FAILED");
+        problem(authHttp(path, post, owner, Map.of("name", "Name", "contactEmail", "invalid"), origin()), 422, "VALIDATION_FAILED");
+        problem(authHttp(path, post, owner, Map.of("name", "Name", "contactPhone", "++"), origin()), 422, "VALIDATION_FAILED");
+        problem(authHttp(path, post, owner, Map.of("name", "Name", "contactPhone", 123), origin()), 400, "MALFORMED_REQUEST");
+        var created = authHttp(path, post, owner, input, origin());
+        assertThat(created.getStatusCode().value()).isEqualTo(201);
+        var profile = json.readTree(created.getBody());
+        String id = profile.get("id").asText();
+        String detail = path + "/" + id;
+        assertThat(profile.get("id").isTextual()).isTrue();
+        assertThat(created.getHeaders().getLocation().toString()).isEqualTo(detail);
+        assertThat(profile.get("contactEmail").asText()).isEqualTo(input.get("contactEmail"));
+        assertThat(json.readTree(authHttp(detail, get, owner, null, null).getBody())).isEqualTo(profile);
+        assertThat(authHttp(path, post, owner, Map.of("name", "Second"), origin()).getStatusCode().value()).isEqualTo(201);
+        assertThat(authHttp(path, post, other, Map.of("name", "Other"), origin()).getStatusCode().value()).isEqualTo(201);
+        var page = json.readTree(authHttp(path + "?size=1", get, owner, null, null).getBody());
+        assertThat(page.get("totalItems").asText()).isEqualTo("2");
+        assertThat(page.get("items").size()).isEqualTo(1);
+        assertThat(page.get("items").get(0).get("id").asText()).isEqualTo(id);
+        var next = json.readTree(authHttp(path + "?page=1&size=1", get, owner, null, null).getBody());
+        assertThat(next.get("items").get(0).get("name").asText()).isEqualTo("Second");
+        assertThat(json.readTree(authHttp(path, get, other, null, null).getBody()).get("totalItems").asText()).isEqualTo("1");
+        problem(authHttp(path + "?size=101", get, owner, null, null), 400, "MALFORMED_REQUEST");
+        problem(authHttp(path + "/01", get, owner, null, null), 400, "MALFORMED_REQUEST");
+        problem(authHttp(path + "/9223372036854775807", get, owner, null, null), 404, "RESOURCE_NOT_FOUND");
+        problem(authHttp(detail, get, other, null, null), 404, "RESOURCE_NOT_FOUND");
+        problem(authHttp(detail, put, other, input, origin()), 404, "RESOURCE_NOT_FOUND");
+        problem(authHttp(detail, put, new BrowserSession(owner.cookie(), null), input, origin()), 403, "CSRF_INVALID");
+        problem(authHttp(detail, put, owner, Map.of("name", "Missing contacts"), origin()), 400, "MALFORMED_REQUEST");
+        var clear = new java.util.HashMap<String, Object>();
+        clear.put("name", "Edited participant");
+        clear.put("contactEmail", null);
+        clear.put("contactPhone", null);
+        var updated = authHttp(detail, put, owner, clear, origin());
+        assertThat(updated.getStatusCode().value()).isEqualTo(200);
+        var changed = json.readTree(updated.getBody());
+        assertThat(changed.get("contactEmail").isNull() && changed.get("contactPhone").isNull()).isTrue();
+        assertThat(changed.get("name").asText()).isEqualTo("Edited participant");
+        assertThat(changed.get("createdAt")).isEqualTo(profile.get("createdAt"));
+        assertThat(json.readTree(authHttp(detail, get, owner, null, null).getBody())).isEqualTo(changed);
     }
 
     @Test

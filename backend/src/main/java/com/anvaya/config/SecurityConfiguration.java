@@ -51,6 +51,8 @@ public class SecurityConfiguration {
                                             org.springframework.core.env.Environment environment,
                                             @Value("${anvaya.security.public-origin:}") String publicOrigin,
                                             @Value("${anvaya.security.absolute-session-lifetime:12h}") Duration absoluteLifetime,
+                                            @Value("${anvaya.security.collector-limit:120}") int collectorLimit,
+                                            @Value("${anvaya.security.collector-window:PT1M}") Duration collectorWindow,
                                             @Value("${anvaya.security.auth-ip-limit:60}") int authLimit,
                                             @Value("${anvaya.security.auth-ip-window:1m}") Duration authWindow,
                                             @Value("${anvaya.security.sign-in-ip-limit:30}") int signInLimit,
@@ -76,7 +78,7 @@ public class SecurityConfiguration {
                 .requestCache(cache -> cache.disable())
                 .logout(logout -> logout.disable())
                 .addFilterBefore(new AuthRequestFilter(problems, limits, publicOrigin, absoluteLifetime,
-                        authLimit, authWindow, signInLimit, signInWindow, registerLimit, registerWindow), CsrfFilter.class)
+                        authLimit, authWindow, collectorLimit, collectorWindow, signInLimit, signInWindow, registerLimit, registerWindow), CsrfFilter.class)
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(EndpointRequest.to(HealthEndpoint.class)).permitAll()
                         .requestMatchers(EndpointRequest.toAnyEndpoint()).denyAll()
@@ -85,6 +87,9 @@ public class SecurityConfiguration {
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/register", "/api/v1/auth/sign-in").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/auth/me").authenticated()
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/sign-out").authenticated()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/participants", "/api/v1/participants/{p}").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/participants").authenticated()
+                        .requestMatchers(HttpMethod.PUT, "/api/v1/participants/{p}").authenticated()
                         .anyRequest().denyAll())
                 .exceptionHandling(errors -> errors.accessDeniedHandler((request, response, failure) -> {
                     if (request.getRequestURI().startsWith("/api/v1/")) {

@@ -3,6 +3,7 @@ import type { FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
 import { AppShell, Button, ErrorState, Field, Loading, Status } from './ui';
+import { ParticipantDirectory } from './ParticipantDirectory';
 import { ApiError } from './api';
 import { authClient } from './auth';
 import type { Account } from './auth';
@@ -39,7 +40,14 @@ function App() {
   const [issues, setIssues] = useState<Record<string, string>>({});
   const [email, setEmail] = useState('');
   const [checkFailed, setCheckFailed] = useState(false);
-  const [client] = useState(() => authClient(() => setAccount(null)));
+  const [client] = useState(() => authClient(() => {
+    setAccount(null);
+    if (currentMode() === 'workspace') {
+      window.history.replaceState(null, '', '/sign-in');
+      setMode('sign-in');
+      setNotice('Your session has ended. Sign in to continue.');
+    }
+  }));
   const pending = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
 
@@ -157,7 +165,7 @@ function App() {
         <Button disabled={busy} onClick={() => void signOut()}>{busy ? 'Signing out…' : 'Sign out'}</Button>
       </div>
       {error && <ErrorState>{error}</ErrorState>}
-      <Status>Your account is ready. Collection management features are coming in later releases.</Status>
+      <ParticipantDirectory key={account.id} client={client} />
     </section>
   </AppShell>;
   const registration = mode === 'register';

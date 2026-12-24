@@ -20,7 +20,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.autoconfigure.exclude=org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration,org.springframework.boot.autoconfigure.orm.jpa.HibernateJpaAutoConfiguration,org.springframework.boot.autoconfigure.liquibase.LiquibaseAutoConfiguration"
 })
 @AutoConfigureMockMvc
-@org.springframework.context.annotation.Import(com.anvaya.identity.internal.IdentitySmokeConfiguration.class)
+@org.springframework.context.annotation.Import({com.anvaya.identity.internal.IdentitySmokeConfiguration.class,
+        com.anvaya.participants.internal.ParticipantSmokeConfiguration.class})
 class ApplicationContextTest {
     @Autowired
     MockMvc mvc;

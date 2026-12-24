@@ -1,4 +1,6 @@
-import { collectorClient } from './api';
+import { participant, participantPage } from './participants';
+import type { ParticipantInput } from './participants';
+import { ApiError, collectorClient } from './api';
 import { boundedInteger } from './precision';
 
 export interface Account { id: string; displayName: string; email: string }
@@ -38,6 +40,20 @@ export function authClient(onSessionExpired: () => void) {
   return {
     me: (signal?: AbortSignal) => request('/api/v1/auth/me', { decode: account, signal }),
     refresh,
+    listParticipants: (page: number, signal?: AbortSignal) =>
+      request(`/api/v1/participants?page=${page}&size=25`, { decode: participantPage, signal }),
+    getParticipant: (id: string, signal?: AbortSignal) =>
+      request(`/api/v1/participants/${id}`, { decode: participant, signal }),
+    async saveParticipant(input: ParticipantInput, id?: string, signal?: AbortSignal) {
+      if (!csrf) await refresh(signal);
+      try {
+        return await request(id ? `/api/v1/participants/${id}` : '/api/v1/participants',
+          { method: id ? 'PUT' : 'POST', body: input, decode: participant, signal });
+      } catch (failure) {
+        if (failure instanceof ApiError && failure.problem?.code === 'CSRF_INVALID') await refresh(signal);
+        throw failure;
+      }
+    },
     clear: () => { csrf = undefined; },
     async register(input: { displayName: string; email: string; password: string }) {
       if (!csrf) await refresh();

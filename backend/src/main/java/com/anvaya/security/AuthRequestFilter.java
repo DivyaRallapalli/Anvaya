@@ -27,13 +27,16 @@ public final class AuthRequestFilter extends OncePerRequestFilter {
     private final Duration absoluteLifetime;
     private final int authLimit;
     private final Duration authWindow;
+    private final int collectorLimit;
+    private final Duration collectorWindow;
     private final int signInLimit;
     private final Duration signInWindow;
     private final int registerLimit;
     private final Duration registerWindow;
 
     public AuthRequestFilter(Problems problems, RateLimits limits, String publicOrigin, Duration absoluteLifetime,
-                             int authLimit, Duration authWindow, int signInLimit, Duration signInWindow,
+                             int authLimit, Duration authWindow, int collectorLimit, Duration collectorWindow,
+                             int signInLimit, Duration signInWindow,
                              int registerLimit, Duration registerWindow) {
         this.problems = problems;
         this.limits = limits;
@@ -48,6 +51,8 @@ public final class AuthRequestFilter extends OncePerRequestFilter {
         this.absoluteLifetime = absoluteLifetime;
         this.authLimit = authLimit;
         this.authWindow = authWindow;
+        this.collectorLimit = collectorLimit;
+        this.collectorWindow = collectorWindow;
         this.signInLimit = signInLimit;
         this.signInWindow = signInWindow;
         this.registerLimit = registerLimit;
@@ -63,13 +68,16 @@ public final class AuthRequestFilter extends OncePerRequestFilter {
             throws ServletException, IOException {
         String path = request.getRequestURI().substring(request.getContextPath().length());
         String operation = request.getMethod() + " " + path;
-        if (!BOOTSTRAP.contains(operation) && !PROTECTED.contains(operation)) {
+        boolean participantOperation = operation.matches("(GET|POST) /api/v1/participants")
+                || operation.matches("(GET|PUT) /api/v1/participants/[^/]+");
+        boolean protectedOperation = PROTECTED.contains(operation) || participantOperation;
+        if (!BOOTSTRAP.contains(operation) && !protectedOperation) {
             problems.write(request, response, FORBIDDEN);
             return;
         }
         try {
             String ip = request.getRemoteAddr();
-            limits.consume("auth-ip:" + ip, authLimit, authWindow);
+            if (!participantOperation) limits.consume("auth-ip:" + ip, authLimit, authWindow);
             if (operation.equals("POST /api/v1/auth/sign-in")) {
                 limits.consume("signin-ip:" + ip, signInLimit, signInWindow);
             } else if (operation.equals("POST /api/v1/auth/register")) {
@@ -96,9 +104,18 @@ public final class AuthRequestFilter extends OncePerRequestFilter {
                 authenticated = false;
             }
         }
-        if (PROTECTED.contains(operation) && !authenticated) {
+        if (protectedOperation && !authenticated) {
             problems.write(request, response, AUTHENTICATION_REQUIRED);
             return;
+        }
+        if (participantOperation) {
+            try {
+                limits.consume("collector:" + ((CollectorPrincipal) authentication.getPrincipal()).id(), collectorLimit, collectorWindow);
+            } catch (RateLimits.Throttled failure) {
+                response.setHeader("Retry-After", Long.toString(failure.retryAfter()));
+                problems.write(request, response, RATE_LIMIT_EXCEEDED);
+                return;
+            }
         }
         chain.doFilter(request, response);
     }

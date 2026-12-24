@@ -51,7 +51,7 @@ jobs:
           docker compose up -d --wait postgres
           trap 'docker compose down' EXIT
           docker compose exec -T postgres sh -c 'psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /opt/anvaya/provision-local.sql'
-          java -jar backend/target/anvaya-0.1.0-SNAPSHOT.jar --spring.profiles.active=local > /tmp/anvaya-ci.log 2>&1 &
+          java -jar backend/target/anvaya-0.1.0-SNAPSHOT.jar --spring.profiles.active=local --anvaya.security.register-ip-limit=20 --anvaya.security.auth-ip-limit=240 > /tmp/anvaya-ci.log 2>&1 &
           backend_pid=$!
           trap 'kill "$backend_pid" 2>/dev/null || true; docker compose down' EXIT
           for attempt in {1..60}; do
@@ -60,4 +60,4 @@ jobs:
           done
           curl --fail --silent http://127.0.0.1:8081/actuator/health > /dev/null
           curl --fail --silent http://127.0.0.1:8080/ | grep -q '<title>Anvaya</title>'
-          ANVAYA_LIVE_TEST=1 ANVAYA_PACKAGED_TEST=1 npm --prefix frontend run test:e2e
+          ANVAYA_LIVE_TEST=1 ANVAYA_PACKAGED_TEST=1 npm --prefix frontend run test:e2e -- --workers=1
