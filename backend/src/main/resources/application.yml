@@ -50,3 +50,13 @@ logging:
     root: INFO
     # Database error details may contain canonical email or other private values.
     org.hibernate.engine.jdbc.spi.SqlExceptionHelper: OFF
+    org.springframework.jdbc.core.StatementCreatorUtils: OFF
+    org.hibernate.orm.jdbc.bind: OFF
+    org.hibernate.orm.jdbc.extract: OFF
+    org.postgresql: OFF
+anvaya:
+  links:
+    active-key-id: ${ANVAYA_LINK_ACTIVE_KEY_ID:}
+    key-file: ${ANVAYA_LINK_KEY_FILE:}
+    public-origin: ${ANVAYA_PUBLIC_ORIGIN:}
+    encryption-budget: ${ANVAYA_LINK_ENCRYPTION_BUDGET:10000}

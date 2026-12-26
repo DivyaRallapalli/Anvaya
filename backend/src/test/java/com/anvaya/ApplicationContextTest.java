@@ -24,6 +24,16 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         com.anvaya.participants.internal.ParticipantSmokeConfiguration.class,
         com.anvaya.collections.internal.CollectionSmokeConfiguration.class})
 class ApplicationContextTest {
+    @org.springframework.test.context.DynamicPropertySource
+    static void linkKeys(org.springframework.test.context.DynamicPropertyRegistry registry) {
+        com.anvaya.links.internal.TestLinkKeys.configure(registry);
+    }
+
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    org.springframework.jdbc.core.JdbcTemplate jdbc;
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    org.springframework.transaction.PlatformTransactionManager transactions;
+
     @Autowired
     MockMvc mvc;
 

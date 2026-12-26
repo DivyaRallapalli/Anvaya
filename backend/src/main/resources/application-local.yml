@@ -13,3 +13,6 @@ server:
       cookie:
         name: ANVAYA_SESSION
         secure: false
+anvaya:
+  links:
+    public-origin: ${ANVAYA_PUBLIC_ORIGIN:http://127.0.0.1:5173}

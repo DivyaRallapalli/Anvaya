@@ -1,0 +1,213 @@
+package com.anvaya.links.internal;
+
+import com.anvaya.links.api.LinkAccess;
+import com.anvaya.obligations.api.ObligationLinkAccess;
+import java.security.MessageDigest;
+import java.sql.SQLException;
+import java.util.Arrays;
+import java.util.Map;
+import java.util.Optional;
+import java.util.function.Supplier;
+import java.util.concurrent.ThreadLocalRandom;
+import org.springframework.dao.DataAccessException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.*;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import static com.anvaya.links.api.LinkAccess.Reason.*;
+
+@Service
+class LinkService implements LinkAccess {
+    private final LinkRepository links;
+    private final ObligationLinkAccess obligations;
+    private final LinkCrypto crypto;
+    private final LinkConfiguration.LinkOrigin origin;
+    private final TransactionTemplate transaction;
+
+    LinkService(LinkRepository links, ObligationLinkAccess obligations, LinkCrypto crypto,
+                LinkConfiguration.LinkOrigin origin, PlatformTransactionManager transactions) {
+        this.links = links;
+        this.obligations = obligations;
+        this.crypto = crypto;
+        this.origin = origin;
+        transaction = new TransactionTemplate(transactions);
+        transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+    }
+
+    @Override
+    public <T> T retryIssuance(Supplier<T> activation) {
+        if (TransactionSynchronizationManager.isActualTransactionActive())
+            throw new IllegalStateException("Issuance retry requires an outer transaction boundary");
+        return executeRetried(activation);
+    }
+
+    private <T> T executeRetried(Supplier<T> operation) {
+        Reason retryReason = DIGEST_COLLISION;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            try {
+                return transaction.execute(status -> operation.get());
+            } catch (Rejection failure) {
+                retryReason = failure.reason();
+                if (retryReason != DIGEST_COLLISION && retryReason != TEMPORARY_FAILURE) throw failure;
+            } catch (RuntimeException failure) {
+                if (!retryable(failure)) throw failure;
+                retryReason = TEMPORARY_FAILURE;
+            }
+            if (retryReason == TEMPORARY_FAILURE && attempt < 2) {
+                try {
+                    Thread.sleep(ThreadLocalRandom.current().nextLong(5, 25));
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new Rejection(TEMPORARY_FAILURE);
+                }
+            }
+        }
+        throw new Rejection(retryReason == DIGEST_COLLISION ? LINK_CREDENTIAL_UNAVAILABLE : retryReason);
+    }
+
+    private static boolean retryable(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof SQLException sql) {
+                String state = sql.getSQLState();
+                if ("40P01".equals(state) || "40001".equals(state) || "55P03".equals(state)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static Rejection storageFailure(DataAccessException failure) {
+        return new Rejection(retryable(failure) ? TEMPORARY_FAILURE : LINK_CREDENTIAL_UNAVAILABLE);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY, isolation = Isolation.READ_COMMITTED)
+    public long issueInitial(long owner, long obligation) {
+        Integer isolation = TransactionSynchronizationManager.getCurrentTransactionIsolationLevel();
+        if (TransactionSynchronizationManager.isCurrentTransactionReadOnly()
+                || (isolation != null && isolation != TransactionDefinition.ISOLATION_READ_COMMITTED))
+            throw new IllegalStateException("Initial link issuance requires a READ COMMITTED write transaction");
+        try {
+            if (!obligations.lockOwned(owner, obligation, true)) throw new Rejection(RESOURCE_NOT_FOUND);
+            if (!obligations.isPayable(owner, obligation)) throw new Rejection(INELIGIBLE);
+            byte[] token = crypto.generate();
+            try {
+                byte[] digest = LinkCrypto.digest(token);
+                return links.insertInitial(owner, obligation, digest,
+                                crypto.encrypt(owner, obligation, digest, token), crypto.activeId())
+                        .orElseThrow(() -> new Rejection(DIGEST_COLLISION));
+            } finally {
+                Arrays.fill(token, (byte) 0);
+            }
+        } catch (DataAccessException failure) {
+            throw storageFailure(failure);
+        }
+    }
+
+    @Override
+    public Optional<Scope> discover(String token) {
+        byte[] raw = LinkCrypto.parse(token);
+        if (raw == null) return Optional.empty();
+        try {
+            return links.discover(LinkCrypto.digest(raw));
+        } catch (DataAccessException failure) {
+            throw storageFailure(failure);
+        } finally {
+            Arrays.fill(raw, (byte) 0);
+        }
+    }
+
+    @Override
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public boolean matches(Scope scope, String token) {
+        byte[] raw = LinkCrypto.parse(token);
+        if (raw == null) return false;
+        try {
+            return locked(scope, false).filter(PaymentLink::valid)
+                    .filter(link -> MessageDigest.isEqual(link.digest(), LinkCrypto.digest(raw))).isPresent();
+        } finally {
+            Arrays.fill(raw, (byte) 0);
+        }
+    }
+
+    @Override
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public String recoverShareUrl(Scope scope) {
+        PaymentLink link = locked(scope, false).filter(PaymentLink::valid)
+                .orElseThrow(() -> new Rejection(RESOURCE_NOT_FOUND));
+        byte[] token = decrypt(link);
+        try {
+            return origin.shareUrl(token);
+        } finally {
+            Arrays.fill(token, (byte) 0);
+        }
+    }
+
+    private Optional<PaymentLink> locked(Scope scope, boolean write) {
+        try {
+            if (!obligations.lockOwned(scope.collectorId(), scope.obligationId(), write)) return Optional.empty();
+            return links.lock(scope, write);
+        } catch (DataAccessException failure) {
+            throw storageFailure(failure);
+        }
+    }
+
+    private byte[] decrypt(PaymentLink link) {
+        return crypto.decrypt(link.scope().collectorId(), link.scope().obligationId(),
+                link.digest(), link.keyId(), link.ciphertext());
+    }
+
+    /** Operator command only. Each candidate has an independent, resumable transaction. */
+    long rotateBatch(int limit) {
+        if (limit < 1 || limit > 100 || TransactionSynchronizationManager.isActualTransactionActive())
+            throw new IllegalArgumentException("Invalid rotation batch");
+        try {
+            // Verify custody of every referenced key before attempting a batch.
+            activeEnvelopeCounts();
+            long rotated = 0;
+            for (Scope scope : links.rotationCandidates(crypto.activeId(), limit)) {
+                if (Boolean.TRUE.equals(executeRetried(() -> rotate(scope)))) rotated++;
+            }
+            return rotated;
+        } catch (DataAccessException failure) {
+            throw storageFailure(failure);
+        }
+    }
+
+    Map<String, Long> activeEnvelopeCounts() {
+        try {
+            var counts = links.activeEnvelopeCounts();
+            if (counts.keySet().stream().anyMatch(id -> !crypto.hasKey(id))) throw LinkCrypto.unavailable();
+            return counts;
+        } catch (DataAccessException failure) {
+            throw storageFailure(failure);
+        }
+    }
+
+    long remaining() {
+        try {
+            return links.remaining(crypto.activeId());
+        } catch (DataAccessException failure) {
+            throw storageFailure(failure);
+        }
+    }
+
+    private boolean rotate(Scope scope) {
+        var candidate = locked(scope, true).filter(PaymentLink::valid)
+                .filter(link -> !crypto.activeId().equals(link.keyId()));
+        if (candidate.isEmpty()) return false;
+        PaymentLink link = candidate.get();
+        byte[] token = decrypt(link);
+        try {
+            byte[] envelope = crypto.encrypt(scope.collectorId(), scope.obligationId(), link.digest(), token);
+            byte[] verified = crypto.decrypt(scope.collectorId(), scope.obligationId(), link.digest(),
+                    crypto.activeId(), envelope);
+            Arrays.fill(verified, (byte) 0);
+            links.replaceEnvelope(scope, envelope, crypto.activeId());
+            return true;
+        } finally {
+            Arrays.fill(token, (byte) 0);
+        }
+    }
+}

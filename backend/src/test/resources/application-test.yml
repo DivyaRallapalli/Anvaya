@@ -4,3 +4,6 @@ server:
 management:
   server:
     port: 0
+anvaya:
+  links:
+    public-origin: https://example.invalid

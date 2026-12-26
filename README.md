@@ -43,7 +43,31 @@ docker compose exec -T postgres sh -c 'psql -X -U "$POSTGRES_USER" -d "$POSTGRES
 
 If customizing the port or database name, update `ANVAYA_DB_URL` accordingly. Existing volumes retain the bootstrap credentials/database chosen at first initialization. For an IMP-001 volume, keep its original `ANVAYA_DB_USER` and `ANVAYA_DB_PASSWORD` as bootstrap settings. The provisioning command creates separate migration and runtime logins and transfers ownership of the public schema and existing Liquibase metadata to the migration role. It can be rerun safely. Existing login passwords are retained, so use matching configuration or rotate them explicitly through an administrator. Stop the backend before provisioning or upgrading an existing database. Source `.env` in each backend terminal if changing defaults. The four new settings have fictional local defaults, so an existing IMP-001 `.env` can continue to work. Never reuse these local values in production.
 
-Start the backend in one terminal from the repository root (source `.env` again if using overrides).
+### Payment link key provisioning (required from IMP-008)
+
+The backend requires a protected external keyring for every application startup. Create a local key once, outside the repository, using a restricted directory and a no-clobber write:
+
+```sh
+umask 077
+mkdir -p "$HOME/.config/anvaya"
+chmod 700 "$HOME/.config/anvaya"
+(
+  set -C
+  { printf 'local-1='; openssl rand -base64 32; } > "$HOME/.config/anvaya/link-keys"
+)
+```
+
+If the file already exists, retain it. Each line contains a unique stable nonsecret key ID, an equals sign, and the standard Base64 encoding of an independently generated 32-byte key. Keep the file mode 0600 (or a protected read-only secret mount) and never print or commit its contents. Set the following external environment variables in each backend terminal, or add them to your existing ignored `.env` without replacing its database settings.
+
+```sh
+export ANVAYA_LINK_KEY_FILE="$HOME/.config/anvaya/link-keys"
+export ANVAYA_LINK_ACTIVE_KEY_ID=local-1
+export ANVAYA_LINK_ENCRYPTION_BUDGET=10000
+```
+
+The `local` profile defaults the trusted share origin to `http://127.0.0.1:5173`. For the combined artifact set `ANVAYA_PUBLIC_ORIGIN=http://127.0.0.1:8080` (or the actual loopback UI port). Production requires a configured HTTPS origin. Startup rejects missing or invalid keyring configuration. Tests generate isolated temporary keyrings, and the CI smoke step generates and removes its own ephemeral key file.
+
+Start the backend in one terminal from the repository root (source `.env` and export the link key settings again as needed).
 
 ```sh
 cd backend
@@ -108,6 +132,16 @@ Use explicit string DTO fields for IDs, versions, paise and unbounded counts. Co
 - Sessions use `ANVAYA_SESSION` on the loopback `local` profile and `__Host-ANVAYA_SESSION` with Secure on the production profile. Both are host-only, HttpOnly, SameSite=Lax session cookies with path `/` and cookie-only tracking. Idle expiry is 30 minutes and absolute authenticated expiry is 12 hours (`anvaya.security.absolute-session-lifetime`). Sign-in rotates the ID and discards the old CSRF token. Sign-out invalidates the session and expires the cookie. A restart requires sign-in again.
 - Configure `ANVAYA_PUBLIC_ORIGIN` as the canonical HTTPS origin in the `prod` profile. The application rejects foreign/null mutation origins, accepts established same-origin Fetch Metadata or Referer when Origin is absent, and ignores arbitrary forwarded headers. Proxy TLS, trusted forwarding and proxy-side admission enforcement are assigned to IMP-018.
 - In-process fixed-window budgets default to 60 auth/bootstrap requests per IP/minute, 30 sign-in attempts per IP/15 minutes, five failed sign-ins per canonical email/15 minutes and five registrations per IP/hour. The corresponding `anvaya.security.{auth-ip,sign-in-ip,failed-sign-in,register-ip}-{limit,window}` properties configure thresholds and durations. `anvaya.security.rate-key-capacity` defaults to 10,000, with expired entries removed on access and admission rejected when full. Counters and session state reset on restart. Rejections return 429 with Retry-After. No automatic retry is issued by the React forms.
+
+### Operator-controlled payment link key rotation
+
+Rotation is internal to Payment Links and preserves the token, SHA-256 digest, owner, obligation and history of every valid link, including those for paid or cancelled obligations. Revoked links contain no recoverable envelope. The operator must control the application process and secret file.
+
+1. Stop all instances using the old active key before switching issuance. Protect the existing file and backup copies. Create a fresh independently generated key with a distinct nonsecret ID in a replacement protected keyring containing the existing keys as well. Install it through the external secret configuration, point `ANVAYA_LINK_KEY_FILE` at it and select the new ID with `ANVAYA_LINK_ACTIVE_KEY_ID`. Keep previous keys available.
+2. Reserve an encryption budget for the new process. Use at most 2^20 total AES-GCM encryptions per key across all processes, startups, failed transactions and rotation attempts. `ANVAYA_LINK_ENCRYPTION_BUDGET` is the maximum per-process allocation (default 10,000; bounded to 1–1,048,576). The process fails safely when exhausted. Record allocated budgets externally by key ID, conservatively treating each allocation as consumed, including on interruption. Allocate another process budget only within the per-key total. Schedule rotation before the total is reached. For uncertain restoration, provision a fresh active key.
+3. Use the normal packaged startup command with the explicit operator arguments `--anvaya.links.rotate-on-startup=true --anvaya.links.rotation-batch-size=100`. Each invocation checks that all referenced active-envelope keys are available and rotates up to 100 candidates in separate READ COMMITTED transactions. Each transaction locks the owned obligation and exact link, rechecks revocation and key ID, verifies recovered digest, encrypts using a fresh nonce, verifies the new envelope and updates only the ciphertext and key ID. An error fails startup safely. Committed rows are retained.
+4. Check the safe completion counts (rotated, remaining and active envelope counts by nonsecret key ID). Stop the maintenance process and repeat with the same new active key until remaining is zero. A restarted batch skips already migrated and revoked links. Verify recovery under the new configuration using authorized internal testing. Never print share URLs or credential material. Start normal service without the rotation switch.
+5. Retire previous keys only after verifying no active envelopes reference them and addressing protected historical copies, WAL and backup retention. Restrict historical secret and backup access separately. A missing historical key prevents recovery of affected valid links. Digest lookup does not require decryption. Backup recovery and public revocation/regeneration are deferred to their approved tasks.
 
 ## Configuration and limitations
 

@@ -55,6 +55,7 @@ class PostgreSqlIT {
     @DynamicPropertySource
     static void database(DynamicPropertyRegistry registry) throws Exception {
         provision(postgres.getDatabaseName());
+        com.anvaya.links.internal.TestLinkKeys.configure(registry);
         registry.add("spring.datasource.url", postgres::getJdbcUrl);
         registry.add("spring.datasource.username", () -> RUNTIME);
         registry.add("spring.datasource.password", () -> RUNTIME_PASSWORD);

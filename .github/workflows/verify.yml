@@ -51,9 +51,15 @@ jobs:
           docker compose up -d --wait postgres
           trap 'docker compose down' EXIT
           docker compose exec -T postgres sh -c 'psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /opt/anvaya/provision-local.sql'
+          umask 077
+          ANVAYA_LINK_KEY_FILE="$(mktemp)"
+          export ANVAYA_LINK_KEY_FILE ANVAYA_LINK_ACTIVE_KEY_ID=ci-ephemeral
+          export ANVAYA_PUBLIC_ORIGIN=http://127.0.0.1:8080
+          { printf '%s=' "$ANVAYA_LINK_ACTIVE_KEY_ID"; openssl rand -base64 32; } > "$ANVAYA_LINK_KEY_FILE"
+          trap 'rm -f "$ANVAYA_LINK_KEY_FILE"; docker compose down' EXIT
           java -jar backend/target/anvaya-0.1.0-SNAPSHOT.jar --spring.profiles.active=local --anvaya.security.register-ip-limit=20 --anvaya.security.auth-ip-limit=240 > /tmp/anvaya-ci.log 2>&1 &
           backend_pid=$!
-          trap 'kill "$backend_pid" 2>/dev/null || true; docker compose down' EXIT
+          trap 'kill "$backend_pid" 2>/dev/null || true; rm -f "$ANVAYA_LINK_KEY_FILE"; docker compose down' EXIT
           for attempt in {1..60}; do
             if curl --fail --silent http://127.0.0.1:8081/actuator/health > /dev/null; then break; fi
             sleep 2
