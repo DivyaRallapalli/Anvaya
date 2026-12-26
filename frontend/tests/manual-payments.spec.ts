@@ -3,8 +3,8 @@ import { randomUUID } from 'node:crypto';
 
 test.use({ trace: 'off' });
 
-test('manual cash and UPI confirmations reconcile receipts and recover uncertain outcomes', async ({ page }) => {
-  test.setTimeout(90_000);
+test('manual cash and UPI confirmations reconcile receipts and recover uncertain outcomes', async ({ page, context }) => {
+  test.setTimeout(120_000);
   page.setDefaultTimeout(10_000);
   test.skip(process.env.ANVAYA_LIVE_TEST !== '1', 'Requires running backend and PostgreSQL');
   const base = process.env.ANVAYA_PACKAGED_TEST === '1'
@@ -156,5 +156,100 @@ test('manual cash and UPI confirmations reconcile receipts and recover uncertain
   await expect(page.getByText('Manual payment recorded.')).toBeVisible();
   await page.getByRole('button', { name: 'Back to obligations' }).click();
   await expect(page.getByLabel('Collection completion')).toHaveAttribute('value', '100.00');
+  // Correct the original UPI receipt and restore overdue status.
+  await page.getByRole('button', { name: 'View UPI payer' }).click();
+  await expect(page.getByRole('button', { name: 'Cancel obligation' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Reverse manual payment' }).click();
+  await expect(page.getByText('Reversal corrects Anvaya’s records. It does not transfer or refund funds.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Confirm reversal' })).toBeDisabled();
+  await page.getByLabel('Reversal reason').fill('Wrong participant');
+  await page.getByLabel('I confirm this payment record should be reversed.').check();
+  await page.getByRole('button', { name: 'Confirm reversal' }).focus();
+  await page.getByRole('button', { name: 'Confirm reversal' }).press('Enter');
+  await expect(page.getByText('Manual payment reversed.')).toBeVisible();
+  await expect(page.getByText(/Obligation \d+ · OVERDUE/)).toBeVisible();
+  await page.getByRole('button', { name: /^View payment \d+$/ }).click();
+  await expect(page.getByRole('region', { name: 'Payment details' })).toContainText('Wrong participant');
+  await expect(page.getByRole('region', { name: 'Payment details' })).toContainText('UPI reference RefReceipt');
+  await expect(page.getByRole('button', { name: 'Reverse manual payment' })).toHaveCount(0);
+
+  const obligationId = (await page.getByText(/Obligation \d+ · OVERDUE/).textContent())?.match(/Obligation (\d+)/)?.[1];
+  expect(!!obligationId).toBe(true);
+  const privateUrl = await page.evaluate(async id => {
+    const response = await fetch('/api/v1/obligations/' + id + '/payment-link');
+    if (!response.ok) throw new Error('Link retrieval failed');
+    return (await response.json()).shareUrl as string;
+  }, obligationId);
+  const guest = await context.newPage();
+  async function reopenGuest() {
+    await guest.goto(privateUrl).catch(() => { throw new Error('Opening the fictional guest link failed'); });
+    await expect(guest.getByRole('heading', { name: 'Receipt cycle' })).toBeVisible();
+  }
+  await reopenGuest();
+  await expect(guest.getByText('OVERDUE', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel obligation' }).click();
+  await expect(page.getByText(/Cancellation is irreversible/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Confirm cancellation' })).toBeDisabled();
+  await page.getByLabel('Cancellation reason').fill('  ');
+  await page.getByLabel('I understand cancellation is irreversible and confirm cancellation.').check();
+  await page.getByRole('button', { name: 'Confirm cancellation' }).click();
+  await expect(page.getByText('Enter a nonblank reason of 1–500 characters.')).toBeVisible();
+  await page.getByLabel('Cancellation reason').fill('Mistaken obligation');
+  await page.getByRole('button', { name: 'Confirm cancellation' }).click();
+  await expect(page.getByText('Obligation cancelled.')).toBeVisible();
+  await expect(page.getByText(/Obligation \d+ · CANCELLED/)).toBeVisible();
+  await expect(page.getByText(/Cancelled .*Mistaken obligation/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Cancel obligation' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Record manual payment' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Regenerate link' })).toHaveCount(0);
+  await reopenGuest();
+  await expect(guest.getByText('CANCELLED', { exact: true })).toBeVisible();
+  await expect(guest.getByText('Mistaken obligation')).toHaveCount(0);
+  await guest.close();
+  await page.getByRole('button', { name: 'Back to obligations' }).click();
+  await expect(page.getByLabel('Collection completion')).toHaveAttribute('value', '100.00');
+
+  // A mistaken cancellation has no undo. Issue a new cycle for that participant and reuse the released reference.
+  await page.evaluate(async id => {
+    const csrf = await fetch('/api/v1/auth/csrf').then(response => response.json());
+    const old = await fetch('/api/v1/obligations/' + id).then(response => response.json());
+    const cycle = await fetch('/api/v1/collections/' + old.collectionId).then(response => response.json());
+    async function write(path: string, body: unknown) {
+      const response = await fetch('/api/v1/' + path, { method: 'POST',
+        headers: { 'X-CSRF-TOKEN': csrf.token, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      if (!response.ok) throw new Error('Replacement cycle setup failed: ' + response.status);
+      return response.json();
+    }
+    const replacement = await write('collections', { groupId: cycle.groupId, title: 'Replacement receipt cycle',
+      amountPaise: old.amountPaise, dueDate: '2099-01-01', participantIds: [old.participantId] });
+    await write('collections/' + replacement.id + '/activate', { reviewedDraftVersion: replacement.draftVersion });
+  }, obligationId);
+  await page.getByRole('button', { name: 'Back to collections' }).click();
+  await page.getByRole('button', { name: 'View Replacement receipt cycle' }).click();
+  await page.getByRole('button', { name: 'View UPI payer' }).click();
+  await expect(page.getByText(/Obligation \d+ · OUTSTANDING/)).toBeVisible();
+  await page.getByRole('button', { name: 'Record manual payment' }).click();
+  await page.getByLabel('External UPI', { exact: true }).check();
+  await page.getByLabel('UPI reference (optional)').fill('RefReceipt');
+  await page.getByLabel('I independently verified receipt', { exact: false }).check();
+  await page.getByRole('button', { name: 'Confirm manual payment' }).click();
+  await expect(page.getByText('Manual payment recorded.')).toBeVisible();
+  await expect(page.getByText(/Obligation \d+ · PAID/)).toBeVisible();
+  // A competing correction commits before this browser receives its response.
+  await page.getByRole('button', { name: 'Reverse manual payment' }).click();
+  await page.getByLabel('Reversal reason').fill('Correct replacement receipt');
+  await page.getByLabel('I confirm this payment record should be reversed.').check();
+  await page.route('**/api/v1/obligations/*/payments/*/reverse', async route => {
+    const committed = await route.fetch();
+    expect(committed.status()).toBe(200);
+    const conflict = await route.fetch();
+    expect(conflict.status()).toBe(409);
+    await route.fulfill({ response: conflict });
+  });
+  await page.getByRole('button', { name: 'Confirm reversal' }).click();
+  await expect(page.getByText('This payment has already been reversed.')).toBeVisible();
+  await expect(page.getByText(/Obligation \d+ · OUTSTANDING/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Reverse manual payment' })).toHaveCount(0);
+  await page.unroute('**/api/v1/obligations/*/payments/*/reverse');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });

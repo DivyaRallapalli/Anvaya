@@ -152,12 +152,13 @@ function pageOf<T>(value: unknown, decode: (value: unknown) => T) {
   return { items: data.items.map(decode), page: count(data.page, 2147483647), size, totalItems: aggregate(data.totalItems) };
 }
 export const collectionPage = (value: unknown): CollectionPage => pageOf(value, collection);
-function obligation(value: unknown): Obligation {
+export function obligation(value: unknown): Obligation {
   const data = record(value);
   const status = data.status;
   if (status !== 'PAID' && status !== 'OUTSTANDING' && status !== 'OVERDUE' && status !== 'CANCELLED') throw new Error('Invalid status');
   if (data.currency !== 'INR') throw new Error('Invalid currency');
   const cancelled = data.cancellation === null ? null : record(data.cancellation);
+  if ((status === 'CANCELLED') !== (cancelled !== null)) throw new Error('Invalid cancellation');
   return { id: integer(data.id), collectionId: integer(data.collectionId), participantId: integer(data.participantId),
     participantNameAtIssue: string(data.participantNameAtIssue), amountPaise: integer(data.amountPaise), dueDate: istDate(data.dueDate),
     issuedAt: utcInstant(data.issuedAt), status, cancellation: cancelled && { cancelledAt: utcInstant(cancelled.cancelledAt),

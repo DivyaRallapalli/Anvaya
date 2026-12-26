@@ -68,6 +68,9 @@ export function ManualPaymentPanel({ client, detail, collectorId, refresh }: {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
+  const [correction, setCorrection] = useState<{ action: 'reverse'; payment: Payment } | { action: 'cancel' }>();
+  const [reason, setReason] = useState('');
+  const [confirmed, setConfirmed] = useState(false);
   const [refreshFailed, setRefreshFailed] = useState(false);
   const pending = useRef<AbortController | null>(null);
   const payable = detail.status === 'OUTSTANDING' || detail.status === 'OVERDUE';
@@ -82,6 +85,60 @@ export function ManualPaymentPanel({ client, detail, collectorId, refresh }: {
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [client, detail.id, page, revision]);
+
+  function startCorrection(action: 'reverse' | 'cancel') {
+    if (action === 'reverse') {
+      if (!detail.activePayment || detail.activePayment.channel === 'SIMULATED') return;
+      setCorrection({ action, payment: detail.activePayment });
+    } else setCorrection({ action });
+    setReason(''); setConfirmed(false); setError(''); setNotice('');
+  }
+
+  async function correct(event: FormEvent) {
+    event.preventDefault();
+    if (!correction || !confirmed || pending.current) return;
+    if (!reason || /^\p{White_Space}*$/u.test(reason) || [...reason].length > 500) {
+      setError('Enter a nonblank reason of 1–500 characters.'); return;
+    }
+    const controller = new AbortController();
+    pending.current = controller;
+    setBusy(true); setError(''); setNotice('');
+    try {
+      if (correction.action === 'reverse') {
+        const receipt = await client.reverseManualPayment(detail.id, correction.payment.id, reason, controller.signal);
+        if (receipt.id !== correction.payment.id || receipt.obligationId !== detail.id || receipt.status !== 'REVERSED')
+          throw new Error('Unexpected reversal response');
+      } else {
+        const cancelled = await client.cancelObligation(detail.id, reason, controller.signal);
+        if (cancelled.id !== detail.id || cancelled.collectionId !== detail.collectionId || cancelled.status !== 'CANCELLED')
+          throw new Error('Unexpected cancellation response');
+      }
+      controller.signal.throwIfAborted();
+      setNotice(correction.action === 'reverse' ? 'Manual payment reversed.' : 'Obligation cancelled.');
+    } catch (failure) {
+      if (controller.signal.aborted) return;
+      const code = failure instanceof ApiError ? failure.problem?.code : undefined;
+      if (code === 'VALIDATION_FAILED') {
+        setError('Enter a nonblank reason of 1–500 characters.');
+        pending.current = null; setBusy(false); return;
+      }
+      const messages: Record<string, string> = {
+        PAYMENT_ALREADY_REVERSED: 'This payment has already been reversed.',
+        PAYMENT_NOT_REVERSIBLE: 'This payment cannot be reversed.',
+        ALREADY_PAID: 'This obligation has already been paid.',
+        OBLIGATION_CANCELLED: 'This obligation has already been cancelled.',
+        RESOURCE_NOT_FOUND: 'The selected record is no longer available.',
+        RATE_LIMIT_EXCEEDED: 'Too many requests. Wait before trying again.',
+        CSRF_INVALID: 'Your security token was refreshed. Review the current status before retrying.',
+      };
+      setError((code && messages[code]) || 'The outcome is uncertain. Review the current status and history before trying again.');
+    }
+    if (controller.signal.aborted) return;
+    setCorrection(undefined); setReason(''); setConfirmed(false); reloadHistory();
+    try { await refresh(controller.signal); setRefreshFailed(false); }
+    catch { if (!controller.signal.aborted) setRefreshFailed(true); }
+    finally { pending.current = null; if (!controller.signal.aborted) setBusy(false); }
+  }
 
   function mark(value: boolean) {
     try { if (value) sessionStorage.setItem(marker, '1'); else sessionStorage.removeItem(marker); } catch { /* History is always required before confirmation. */ }
@@ -168,7 +225,28 @@ export function ManualPaymentPanel({ client, detail, collectorId, refresh }: {
     {interrupted && !command && <ErrorState>A previous confirmation was interrupted. Review the current status and payment history, including any reversed records, and compare them with the external receipt before starting a new confirmation. The previous outcome may be uncertain.</ErrorState>}
     {error && <ErrorState>{error}</ErrorState>}
     {refreshFailed && <ErrorState>Could not refresh the obligation status. <Button disabled={busy} onClick={() => void reconcile()}>Refresh current status and history</Button></ErrorState>}
-    {payable && !open && !loading && !historyError && !refreshFailed && history && <Button disabled={busy} onClick={() => { setOpen(true); setError(''); setVerified(false); }}>
+    {!open && !correction && !command && !loading && !historyError && !refreshFailed && history && <>
+      {detail.status === 'PAID' && detail.activePayment?.status === 'ACTIVE' && detail.activePayment.channel !== 'SIMULATED' &&
+        <Button disabled={busy} onClick={() => startCorrection('reverse')}>Reverse manual payment</Button>}
+      {payable && <Button disabled={busy} onClick={() => startCorrection('cancel')}>Cancel obligation</Button>}
+    </>}
+    {correction && <form onSubmit={correct}>
+      <h3>{correction.action === 'reverse' ? 'Reverse manual payment' : 'Cancel obligation'}</h3>
+      {correction.action === 'reverse' ? <>
+        <p>Payment {correction.payment.id} · {paymentChannelLabel(correction.payment.channel)} · {formatInr(correction.payment.amountPaise)}</p>
+        <p>Reversal corrects Anvaya’s records. It does not transfer or refund funds.</p>
+      </> : <p>Cancellation is irreversible and removes this obligation from active dues. If cancelled by mistake, issue a new obligation through a new cycle.</p>}
+      <fieldset disabled={busy}>
+        <legend>Confirm correction</legend>
+        <Field label={correction.action === 'reverse' ? 'Reversal reason' : 'Cancellation reason'} required value={reason}
+          hint="1–500 characters" onChange={event => setReason(event.target.value)} />
+        <label><input type="checkbox" required checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />
+          {correction.action === 'reverse' ? ' I confirm this payment record should be reversed.' : ' I understand cancellation is irreversible and confirm cancellation.'}</label>
+      </fieldset>
+      <Button type="submit" disabled={busy || !confirmed}>{busy ? 'Saving…' : correction.action === 'reverse' ? 'Confirm reversal' : 'Confirm cancellation'}</Button>
+      <Button disabled={busy} onClick={() => { setCorrection(undefined); setError(''); }}>Keep current record</Button>
+    </form>}
+    {payable && !open && !correction && !loading && !historyError && !refreshFailed && history && <Button disabled={busy} onClick={() => { setOpen(true); setError(''); setVerified(false); }}>
       {interrupted ? 'Start new confirmation after review' : 'Record manual payment'}
     </Button>}
     {open && (payable || command) && <form onSubmit={submit}>

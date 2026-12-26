@@ -141,7 +141,7 @@
     "id": "cancelObligation",
     "method": "POST",
     "path": "/api/v1/obligations/{o}/cancel",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "getReconciliation",
@@ -159,7 +159,7 @@
     "id": "reverseManualPayment",
     "method": "POST",
     "path": "/api/v1/obligations/{o}/payments/{p}/reverse",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "listPayments",

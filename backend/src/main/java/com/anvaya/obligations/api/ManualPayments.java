@@ -15,6 +15,7 @@ public interface ManualPayments {
     record Page(List<ObligationReads.Payment> items, int page, int size, String totalItems) {}
     enum Reason {
         RESOURCE_NOT_FOUND, ALREADY_PAID, OBLIGATION_CANCELLED, MANUAL_REQUEST_CONFLICT,
+        PAYMENT_ALREADY_REVERSED, PAYMENT_NOT_REVERSIBLE, VALIDATION_FAILED,
         DUPLICATE_UPI_REFERENCE, FULL_AMOUNT_REQUIRED, INVALID_PAYMENT_FIELDS, TEMPORARY_FAILURE
     }
     final class Rejection extends RuntimeException {
@@ -24,6 +25,8 @@ public interface ManualPayments {
     }
 
     Result confirm(long owner, long obligation, Command command);
+    ObligationReads.Payment reverse(long owner, long obligation, long payment, String reason);
+    ObligationReads.Obligation cancel(long owner, long obligation, String reason);
     Page list(long owner, long obligation, int page, int size);
     ObligationReads.Payment get(long owner, long obligation, long payment);
 }

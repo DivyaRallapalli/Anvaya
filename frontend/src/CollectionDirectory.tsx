@@ -362,7 +362,7 @@ function ActivatedDashboard({ client, collection, collectorId }: { client: Clien
       <p>Obligation {detail.id} · {detail.status}</p>
       <p>Amount {formatInr(detail.amountPaise)} · Due date (IST) {detail.dueDate}</p>
       <p>Issued {detail.issuedAt}</p>
-      {detail.cancellation && <p>Cancelled {detail.cancellation.cancelledAt} · {detail.cancellation.reason}</p>}
+      {detail.cancellation && <p>Cancelled {detail.cancellation.cancelledAt} by collector {detail.cancellation.cancelledBy} · {detail.cancellation.reason}</p>}
       <h3>Active payment</h3>
       {detail.activePayment ? <div>
         <p>{paymentChannelLabel(detail.activePayment.channel)} · {formatInr(detail.activePayment.amountPaise)}</p>

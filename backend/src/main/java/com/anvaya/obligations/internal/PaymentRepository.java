@@ -37,6 +37,28 @@ class PaymentRepository {
                 """, PaymentRepository::map, owner, obligation, payment).stream().findFirst();
     }
 
+    Optional<PaymentRecord> lock(long owner, long obligation, long payment) {
+        return jdbc.query("""
+                select * from payment_record where collector_id=? and obligation_id=? and id=? for update
+                """, PaymentRepository::map, owner, obligation, payment).stream().findFirst();
+    }
+
+    PaymentRecord reverse(long owner, long obligation, long payment, String reason, Instant now) {
+        return jdbc.queryForObject("""
+                update payment_record set reversed_by=?, reversed_at=?, reversal_reason=?
+                where collector_id=? and obligation_id=? and id=? and reversed_at is null
+                    and channel in ('MANUAL_CASH','MANUAL_UPI') returning *
+                """, PaymentRepository::map, owner, Timestamp.from(now), reason, owner, obligation, payment);
+    }
+
+    void cancel(long owner, long obligation, String reason, Instant now) {
+        int updated = jdbc.update("""
+                update payment_obligation set cancelled_by=?, cancelled_at=?, cancellation_reason=?
+                where collector_id=? and id=? and cancelled_at is null
+                """, owner, Timestamp.from(now), reason, owner, obligation);
+        if (updated != 1) throw new IllegalStateException("Owned locked obligation could not be cancelled");
+    }
+
     Optional<PaymentRecord> active(long owner, long obligation) {
         return jdbc.query("""
                 select * from payment_record where collector_id=? and obligation_id=? and reversed_at is null

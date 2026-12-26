@@ -519,14 +519,18 @@ class PostgreSqlIT {
         assertThat(upiReceipt.get("externalUpiReference").asText()).isEqualTo("ABC123");
         problem(confirm(fixture, third, manualCommand(UUID.randomUUID(), "MANUAL_UPI", amount, "2020-01-01", "ABC123")), 409, "DUPLICATE_UPI_REFERENCE");
         assertThat(confirm(fixture, third, manualCommand(UUID.randomUUID(), "MANUAL_UPI", amount, "2020-01-01", "abc123")).getStatusCode().value()).isEqualTo(201);
-        jdbc.update("update payment_obligation set cancelled_at=now(),cancelled_by=?,cancellation_reason='Fixture cancellation' where collector_id=? and id=?",
-                fixture.owner(), fixture.owner(), rows.get(4).get("id"));
+        assertThat(correct(fixture, fifth + "/cancel", "Fixture cancellation").getStatusCode().value()).isEqualTo(200);
         problem(confirm(fixture, fifth, withNewManualIdentity(cash)), 409, "OBLIGATION_CANCELLED");
         assertReport(fixture, "36028797018963972", "27021597764222979", amount, amount, amount, "75.00");
 
-        // A valid reversed fixture models IMP-013 history without exposing a reversal command.
-        jdbc.update("update payment_record set reversed_at=now(),reversed_by=collector_id,reversal_reason='Fixture correction' where collector_id=? and id=?",
-                fixture.owner(), Long.parseLong(upiId));
+        var reversal = correct(fixture, second + "/payments/" + upiId + "/reverse", "Fixture correction");
+        assertThat(reversal.getStatusCode().value()).isEqualTo(200);
+        var reversedReceipt = json.readTree(reversal.getBody());
+        for (String field : List.of("id", "obligationId", "channel", "amountPaise", "manualRequestId",
+                "paymentDate", "externalUpiReference", "recordedBy", "recordedAt"))
+            assertThat(reversedReceipt.get(field)).isEqualTo(upiReceipt.get(field));
+        assertThat(reversedReceipt.get("reversal").get("reversedBy").asText()).isEqualTo(Long.toString(fixture.owner()));
+        assertThat(reversedReceipt.get("status").asText()).isEqualTo("REVERSED");
         var reversedReplay = confirm(fixture, second, manualCommand(upiRequest, "MANUAL_UPI", amount, "2020-01-01", "ABC123"));
         assertThat(reversedReplay.getStatusCode().value()).isEqualTo(200);
         assertThat(json.readTree(reversedReplay.getBody()).get("status").asText()).isEqualTo("REVERSED");
@@ -535,6 +539,9 @@ class PostgreSqlIT {
         problem(confirm(fixture, fourth, upi), 409, "MANUAL_REQUEST_CONFLICT");
         assertThat(confirm(fixture, fourth, withNewManualIdentity(upi)).getStatusCode().value()).isEqualTo(201);
         assertThat(confirm(fixture, second, manualCommand(UUID.randomUUID(), "MANUAL_UPI", amount, "2020-01-01", null)).getStatusCode().value()).isEqualTo(201);
+        var replayWhilePaid = confirm(fixture, second, upi);
+        assertThat(replayWhilePaid.getStatusCode().value()).isEqualTo(200);
+        assertThat(json.readTree(replayWhilePaid.getBody()).get("reversal")).isEqualTo(reversedReceipt.get("reversal"));
         var history = json.readTree(authHttp(second + "/payments?size=1&page=1", get, fixture.session(), null, null).getBody());
         assertThat(history.get("totalItems").asText()).isEqualTo("2");
         assertThat(history.get("items").get(0).get("id").asText()).isEqualTo(upiId);
@@ -583,7 +590,250 @@ class PostgreSqlIT {
         assertThat(json.readTree(authHttp(simulatedPath + "/payments/" + simulatedPayment.get("id").asText(), get,
                 other.session(), null, null).getBody())).isEqualTo(simulatedPayment);
         problem(confirm(other, simulatedPath, withNewManualIdentity(upi)), 409, "ALREADY_PAID");
+        problem(correct(other, simulatedPath + "/payments/" + simulatedPayment.get("id").asText() + "/reverse",
+                "Fictional correction"), 409, "PAYMENT_NOT_REVERSIBLE");
         assertReport(fixture, "36028797018963972", "36028797018963972", "0", "0", amount, "100.00");
+    }
+
+    private org.springframework.http.ResponseEntity<String> correct(ActivationFixture fixture, String path, String reason) throws Exception {
+        return authHttp(path, org.springframework.http.HttpMethod.POST, fixture.session(), Map.of("reason", reason), origin());
+    }
+
+    @Test
+    void cashReversalAndCancellationAuditGuestAndTotals() throws Exception {
+        var fixture = activationFixture(2, "50000", "2020-01-01");
+        var other = participantCollector();
+        assertThat(activate(fixture, "0").getStatusCode().value()).isEqualTo(200);
+        var rows = issuance(fixture);
+        String first = debtPath(rows.get(0)), second = debtPath(rows.get(1));
+        var get = org.springframework.http.HttpMethod.GET;
+        var post = org.springframework.http.HttpMethod.POST;
+        var cash = manualCommand(UUID.randomUUID(), "MANUAL_CASH", "50000", "2020-01-01", null);
+        var creation = confirm(fixture, first, cash);
+        assertThat(creation.getStatusCode().value()).isEqualTo(201);
+        var original = json.readTree(creation.getBody());
+        String reversal = first + "/payments/" + original.get("id").asText() + "/reverse";
+        String cancellation = second + "/cancel";
+        var reason = Map.of("reason", "Fictional correction");
+        for (String command : List.of(reversal, cancellation)) {
+            problem(authHttp(command, post, null, reason, origin()), 401, "AUTHENTICATION_REQUIRED");
+            problem(authHttp(command, post, new BrowserSession(fixture.session().cookie(), null), reason, origin()), 403, "CSRF_INVALID");
+            problem(authHttp(command, post, other, reason, origin()), 404, "RESOURCE_NOT_FOUND");
+            problem(authHttp(command, post, fixture.session(), Map.of(), origin()), 422, "VALIDATION_FAILED");
+            problem(correct(fixture, command, "\u00a0\u0085"), 422, "VALIDATION_FAILED");
+            problem(correct(fixture, command, "😀".repeat(501)), 422, "VALIDATION_FAILED");
+            problem(authHttp(command, post, fixture.session(), Map.of("reason", 123), origin()), 400, "MALFORMED_REQUEST");
+            problem(authHttp(command, post, fixture.session(), Map.of("reason", "Reason", "actor", "1"), origin()), 400, "MALFORMED_REQUEST");
+        }
+        problem(correct(fixture, second + "/payments/" + original.get("id").asText() + "/reverse", "Wrong parent"), 404, "RESOURCE_NOT_FOUND");
+        problem(correct(fixture, first + "/cancel", "Paid"), 409, "ALREADY_PAID");
+        assertReport(fixture, "100000", "50000", "50000", "50000", "0", "50.00");
+        var undone = correct(fixture, reversal, "Wrong receipt");
+        assertThat(undone.getStatusCode().value()).isEqualTo(200);
+        var reversed = json.readTree(undone.getBody());
+        assertThat(reversed.get("reversal").get("reason").asText()).isEqualTo("Wrong receipt");
+        assertThat(reversed.get("reversal").get("reversedBy").asText()).isEqualTo(Long.toString(fixture.owner()));
+        assertThat(java.time.Instant.parse(reversed.get("reversal").get("reversedAt").asText()))
+                .isAfterOrEqualTo(java.time.Instant.parse(original.get("recordedAt").asText()));
+        problem(correct(fixture, reversal, "Second correction"), 409, "PAYMENT_ALREADY_REVERSED");
+        var detail = json.readTree(authHttp(first, get, fixture.session(), null, null).getBody());
+        assertThat(detail.get("status").asText()).isEqualTo("OVERDUE");
+        assertThat(detail.get("activePayment").isNull()).isTrue();
+        assertReport(fixture, "100000", "0", "100000", "100000", "0", "0.00");
+
+        var token = credential(json.readTree(authHttp(second + "/payment-link", get, fixture.session(), null, null).getBody()));
+        var pending = new org.springframework.transaction.support.TransactionTemplate(transactionManager).execute(tx -> {
+            long id = jdbc.queryForObject("""
+                    insert into payment_attempt(collector_id,obligation_id,initiating_link_id,attempt_number,initiated_at,deadline_at)
+                    values (?,?,?,1,now(),now()+interval '5 minutes') returning id
+                    """, Long.class, fixture.owner(), rows.get(1).get("id"), rows.get(1).get("link_id"));
+            jdbc.update("""
+                    insert into simulation_work(collector_id,attempt_id,result_id,planned_outcome,available_at)
+                    values (?,?,?,'SUCCESS',now()+interval '1 minute')
+                    """, fixture.owner(), id, UUID.randomUUID());
+            return id;
+        });
+        var issued = json.readTree(authHttp(second, get, fixture.session(), null, null).getBody());
+        var priorAttempt = jdbc.queryForMap("select * from payment_attempt where id=?", pending);
+        var priorWork = jdbc.queryForMap("select * from simulation_work where attempt_id=?", pending);
+        var cancelled = correct(fixture, cancellation, "Participant withdrew");
+        assertThat(cancelled.getStatusCode().value()).isEqualTo(200);
+        var cancelledBody = json.readTree(cancelled.getBody());
+        assertThat(cancelledBody.get("status").asText()).isEqualTo("CANCELLED");
+        assertThat(cancelledBody.get("cancellation").get("cancelledBy").asText()).isEqualTo(Long.toString(fixture.owner()));
+        assertThat(cancelledBody.get("cancellation").get("reason").asText()).isEqualTo("Participant withdrew");
+        assertThat(cancelledBody.get("participantNameAtIssue").asText()).isEqualTo(rows.get(1).get("participant_name_at_issue"));
+        assertThat(cancelledBody.get("amountPaise").asText()).isEqualTo("50000");
+        for (String field : List.of("id", "collectionId", "participantId", "participantNameAtIssue", "amountPaise", "currency", "dueDate", "issuedAt"))
+            assertThat(cancelledBody.get(field)).isEqualTo(issued.get(field));
+        assertThat(java.time.Instant.parse(cancelledBody.get("cancellation").get("cancelledAt").asText()))
+                .isAfterOrEqualTo(java.time.Instant.parse(issued.get("issuedAt").asText()));
+        assertThat(jdbc.queryForMap("select * from payment_attempt where id=?", pending)).isEqualTo(priorAttempt);
+        assertThat(jdbc.queryForMap("select * from simulation_work where attempt_id=?", pending)).isEqualTo(priorWork);
+        problem(correct(fixture, cancellation, "Different reason"), 409, "OBLIGATION_CANCELLED");
+        assertThat(json.readTree(authHttp(second, get, fixture.session(), null, null).getBody()).get("cancellation"))
+                .isEqualTo(cancelledBody.get("cancellation"));
+        problem(confirm(fixture, second, withNewManualIdentity(cash)), 409, "OBLIGATION_CANCELLED");
+        var guest = json.readTree(guest(token, null).getBody());
+        assertThat(guest.get("obligationStatus").asText()).isEqualTo("CANCELLED");
+        assertThat(guest.get("canStartNewAttempt").asBoolean()).isFalse();
+        assertThat(guest.get("latestAttempt").get("status").asText()).isEqualTo("PENDING");
+        assertThat(guest.has("cancellation")).isFalse();
+        assertReport(fixture, "50000", "0", "50000", "50000", "50000", "0.00");
+        assertThat(correct(fixture, first + "/cancel", "Close overdue obligation").getStatusCode().value()).isEqualTo(200);
+        assertReport(fixture, "0", "0", "0", "0", "100000", null);
+        var replay = confirm(fixture, first, cash);
+        assertThat(replay.getStatusCode().value()).isEqualTo(200);
+        assertThat(json.readTree(replay.getBody()).get("reversal")).isEqualTo(reversed.get("reversal"));
+        assertThat(json.readTree(authHttp(first + "/payments/" + original.get("id").asText(), get, fixture.session(), null, null).getBody()))
+                .isEqualTo(reversed);
+    }
+
+    @Test
+    void correctionRacesSerializeBothWinningOrders() throws Exception {
+        var fixture = activationFixture(3, "100", "2099-01-01");
+        assertThat(activate(fixture, "0").getStatusCode().value()).isEqualTo(200);
+        var rows = issuance(fixture);
+        String first = debtPath(rows.get(0)), second = debtPath(rows.get(1)), third = debtPath(rows.get(2));
+        var cash = manualCommand(UUID.randomUUID(), "MANUAL_CASH", "100", "2020-01-01", null);
+        var paidWins = orderedCorrectionRace(fixture, rows.get(0).get("id"),
+                () -> confirm(fixture, first, cash), () -> correct(fixture, first + "/cancel", "Race"));
+        assertThat(paidWins.get(0).getStatusCode().value()).isEqualTo(201);
+        problem(paidWins.get(1), 409, "ALREADY_PAID");
+        var cancelledWins = orderedCorrectionRace(fixture, rows.get(1).get("id"),
+                () -> correct(fixture, second + "/cancel", "Race"), () -> confirm(fixture, second, withNewManualIdentity(cash)));
+        assertThat(cancelledWins.get(0).getStatusCode().value()).isEqualTo(200);
+        problem(cancelledWins.get(1), 409, "OBLIGATION_CANCELLED");
+        var created = confirm(fixture, third, withNewManualIdentity(cash));
+        String reverse = third + "/payments/" + json.readTree(created.getBody()).get("id").asText() + "/reverse";
+        var reversals = orderedCorrectionRace(fixture, rows.get(2).get("id"),
+                () -> correct(fixture, reverse, "First"), () -> correct(fixture, reverse, "Second"));
+        assertThat(reversals.get(0).getStatusCode().value()).isEqualTo(200);
+        problem(reversals.get(1), 409, "PAYMENT_ALREADY_REVERSED");
+        var get = org.springframework.http.HttpMethod.GET;
+        assertThat(json.readTree(authHttp(third, get, fixture.session(), null, null).getBody()).get("status").asText()).isEqualTo("OUTSTANDING");
+        String paidReverse = first + "/payments/" + json.readTree(paidWins.get(0).getBody()).get("id").asText() + "/reverse";
+        var newPaymentWins = orderedCorrectionRace(fixture, rows.get(0).get("id"),
+                () -> confirm(fixture, first, withNewManualIdentity(cash)), () -> correct(fixture, paidReverse, "Correction"));
+        problem(newPaymentWins.get(0), 409, "ALREADY_PAID");
+        assertThat(newPaymentWins.get(1).getStatusCode().value()).isEqualTo(200);
+        var next = confirm(fixture, first, withNewManualIdentity(cash));
+        String nextReverse = first + "/payments/" + json.readTree(next.getBody()).get("id").asText() + "/reverse";
+        var reversalWins = orderedCorrectionRace(fixture, rows.get(0).get("id"),
+                () -> correct(fixture, nextReverse, "Correction"), () -> confirm(fixture, first, withNewManualIdentity(cash)));
+        assertThat(reversalWins.get(0).getStatusCode().value()).isEqualTo(200);
+        assertThat(reversalWins.get(1).getStatusCode().value()).isEqualTo(201);
+        assertThat(jdbc.queryForObject("select count(*) from payment_record where collector_id=? and reversed_at is null",
+                Long.class, fixture.owner())).isEqualTo(1L);
+        assertReport(fixture, "200", "100", "100", "0", "100", "50.00");
+    }
+
+    private List<org.springframework.http.ResponseEntity<String>> orderedCorrectionRace(ActivationFixture fixture, Object obligation,
+            java.util.concurrent.Callable<org.springframework.http.ResponseEntity<String>> first,
+            java.util.concurrent.Callable<org.springframework.http.ResponseEntity<String>> second) throws Exception {
+        try (var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
+             var gate = source(postgres.getDatabaseName(), MIGRATION, MIGRATION_PASSWORD).getConnection()) {
+            gate.setAutoCommit(false);
+            try (var lock = gate.prepareStatement("select id from payment_obligation where collector_id=? and id=? for update")) {
+                lock.setLong(1, fixture.owner());
+                lock.setLong(2, ((Number) obligation).longValue());
+                lock.executeQuery().close();
+            }
+            try {
+                var left = executor.submit(first);
+                awaitFinancialWaiters("%payment_obligation%for%update%", 1);
+                var right = executor.submit(second);
+                awaitFinancialWaiters("%payment_obligation%for%update%", 2);
+                gate.commit();
+                return List.of(left.get(30, java.util.concurrent.TimeUnit.SECONDS), right.get(30, java.util.concurrent.TimeUnit.SECONDS));
+            } finally { gate.rollback(); }
+        }
+    }
+
+    private void awaitFinancialWaiters(String query, int expected) throws InterruptedException {
+        long deadline = System.nanoTime() + java.time.Duration.ofSeconds(10).toNanos();
+        int waiting = 0;
+        while (waiting < expected && System.nanoTime() < deadline) {
+            waiting = jdbc.queryForObject("""
+                    select count(*) from pg_stat_activity where usename='test_runtime'
+                        and wait_event_type='Lock' and query like ?
+                    """, Integer.class, query);
+            if (waiting < expected) Thread.sleep(20);
+        }
+        assertThat(waiting).isEqualTo(expected);
+    }
+
+    @Test
+    void referenceReleaseAndCorrectionRollbackAreAtomic() throws Exception {
+        var fixture = activationFixture(3, "100", "2020-01-01");
+        assertThat(activate(fixture, "0").getStatusCode().value()).isEqualTo(200);
+        var rows = issuance(fixture);
+        String first = debtPath(rows.get(0)), second = debtPath(rows.get(1)), third = debtPath(rows.get(2));
+        var reference = manualCommand(UUID.randomUUID(), "MANUAL_UPI", "100", "2020-01-01", "REF-REVERSAL");
+        var created = confirm(fixture, first, reference);
+        String reverse = first + "/payments/" + json.readTree(created.getBody()).get("id").asText() + "/reverse";
+        problem(confirm(fixture, second, withNewManualIdentity(reference)), 409, "DUPLICATE_UPI_REFERENCE");
+        var migration = migrationJdbc(postgres.getDatabaseName());
+        migration.execute("""
+                create function imp013_gate() returns trigger language plpgsql as $fixture$
+                begin
+                  perform pg_advisory_xact_lock(130013);
+                  if new.reversal_reason='Rollback' then
+                    raise exception 'Fictional reversal interruption' using errcode='23514';
+                  end if;
+                  return new;
+                end $fixture$
+                """);
+        try {
+            migration.execute("create trigger imp013_gate after update on payment_record for each row when (new.collector_id="
+                    + fixture.owner() + ") execute function imp013_gate()");
+            for (String reason : List.of("Rollback", "Commit")) {
+                try (var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
+                     var gate = source(postgres.getDatabaseName(), MIGRATION, MIGRATION_PASSWORD).getConnection()) {
+                    gate.setAutoCommit(false);
+                    try (var lock = gate.createStatement()) { lock.execute("select pg_advisory_xact_lock(130013)"); }
+                    try {
+                        var undo = executor.submit(() -> correct(fixture, reverse, reason));
+                        awaitFinancialWaiters("%update payment_record%", 1);
+                        var claim = executor.submit(() -> confirm(fixture, second, withNewManualIdentity(reference)));
+                        awaitFinancialWaiters("%insert into payment_record%", 1);
+                        gate.commit();
+                        var result = undo.get(30, java.util.concurrent.TimeUnit.SECONDS);
+                        var reuse = claim.get(30, java.util.concurrent.TimeUnit.SECONDS);
+                        if (reason.equals("Rollback")) {
+                            problem(result, 500, "INTERNAL_ERROR");
+                            problem(reuse, 409, "DUPLICATE_UPI_REFERENCE");
+                            assertReport(fixture, "300", "100", "200", "200", "0", "33.33");
+                            assertThat(json.readTree(confirm(fixture, first, reference).getBody()).get("reversal").isNull()).isTrue();
+                        } else {
+                            assertThat(result.getStatusCode().value()).isEqualTo(200);
+                            assertThat(reuse.getStatusCode().value()).isEqualTo(201);
+                        }
+                    } finally { gate.rollback(); }
+                }
+            }
+        } finally {
+            migration.execute("drop trigger if exists imp013_gate on payment_record");
+            migration.execute("drop function imp013_gate()");
+        }
+        problem(confirm(fixture, third, withNewManualIdentity(reference)), 409, "DUPLICATE_UPI_REFERENCE");
+        migration.execute("""
+                create function imp013_fail_cancel() returns trigger language plpgsql as $fixture$
+                begin
+                  raise exception 'Fictional cancellation interruption' using errcode='23514';
+                end $fixture$
+                """);
+        try {
+            migration.execute("create trigger imp013_fail_cancel after update on payment_obligation for each row when (new.collector_id="
+                    + fixture.owner() + ") execute function imp013_fail_cancel()");
+            problem(correct(fixture, third + "/cancel", "Rollback"), 500, "INTERNAL_ERROR");
+        } finally {
+            migration.execute("drop trigger if exists imp013_fail_cancel on payment_obligation");
+            migration.execute("drop function imp013_fail_cancel()");
+        }
+        assertThat(jdbc.queryForObject("select cancelled_at is null and cancelled_by is null and cancellation_reason is null from payment_obligation where id=?",
+                Boolean.class, rows.get(2).get("id"))).isTrue();
+        assertReport(fixture, "300", "100", "200", "200", "0", "33.33");
     }
 
     private Map<String, Object> withNewManualIdentity(Map<String, Object> original) {

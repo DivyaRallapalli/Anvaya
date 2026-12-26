@@ -4,6 +4,7 @@ import com.anvaya.config.http.ApiInputException;
 import com.anvaya.config.http.ApiValues;
 import com.anvaya.config.http.Problems;
 import com.anvaya.obligations.api.ManualPayments;
+import com.anvaya.obligations.api.ObligationReads.Obligation;
 import com.anvaya.obligations.api.ObligationReads.Payment;
 import com.anvaya.security.RateLimits;
 import jakarta.servlet.http.HttpServletRequest;
@@ -22,6 +23,10 @@ class ManualPaymentController {
     record Request(String manualRequestId, String channel, String amountPaise, String paymentDate,
                    String externalUpiReference) {
         @Override public String toString() { return "ManualPaymentRequest[redacted]"; }
+    }
+
+    record ReasonRequest(String reason) {
+        @Override public String toString() { return "ReasonRequest[redacted]"; }
     }
 
     private final ManualPayments payments;
@@ -43,6 +48,24 @@ class ManualPaymentController {
         var result = payments.confirm(owner, id(o), command(input));
         if (result.replayed()) return ResponseEntity.ok(result);
         return ResponseEntity.created(URI.create("/api/v1/obligations/" + o + "/payments/" + result.payment().id())).body(result);
+    }
+
+    @PostMapping(value = "/payments/{p}/reverse", consumes = "application/json")
+    Payment reverseManualPayment(@PathVariable String o, @PathVariable String p, @RequestBody ReasonRequest input,
+                                 HttpServletRequest request) {
+        noQuery(request);
+        long owner = owner();
+        limits.consume("financial:" + owner, 30, Duration.ofMinutes(1));
+        return payments.reverse(owner, id(o), id(p), input.reason());
+    }
+
+    @PostMapping(value = "/cancel", consumes = "application/json")
+    Obligation cancelObligation(@PathVariable String o, @RequestBody ReasonRequest input,
+                                HttpServletRequest request) {
+        noQuery(request);
+        long owner = owner();
+        limits.consume("financial:" + owner, 30, Duration.ofMinutes(1));
+        return payments.cancel(owner, id(o), input.reason());
     }
 
     @GetMapping("/payments")
@@ -72,6 +95,9 @@ class ManualPaymentController {
 
     @ExceptionHandler(ManualPayments.Rejection.class)
     ResponseEntity<Problems.Problem> rejected(ManualPayments.Rejection failure, HttpServletRequest request) {
-        return problems.response(request, Problems.Code.valueOf(failure.reason().name()), List.of());
+        return problems.response(request, Problems.Code.valueOf(failure.reason().name()),
+                failure.reason() == ManualPayments.Reason.VALIDATION_FAILED
+                        ? List.of(new Problems.Issue("reason", "INVALID_VALUE", "Enter a nonblank reason of 1–500 characters."))
+                        : List.of());
     }
 }

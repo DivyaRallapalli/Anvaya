@@ -1,5 +1,5 @@
 import { paymentLink } from './paymentLinks';
-import { activationResult, draft, collection, collectionPage, preview, obligationPage, obligationDetail, reconciliation, payment, paymentPage, manualPaymentResult } from './collections';
+import { activationResult, draft, collection, collectionPage, preview, obligationPage, obligation, obligationDetail, reconciliation, payment, paymentPage, manualPaymentResult } from './collections';
 import type { Terms, ManualPaymentCommand } from './collections';
 import { group, groupPage, membership } from './groups';
 import { participant, participantPage } from './participants';
@@ -72,6 +72,10 @@ export function authClient(onSessionExpired: () => void) {
       request(`/api/v1/obligations/${id}/payments?page=${page}&size=25`, { decode: paymentPage, signal }),
     getPayment: (id: string, paymentId: string, signal?: AbortSignal) =>
       request(`/api/v1/obligations/${id}/payments/${paymentId}`, { decode: payment, signal }),
+    reverseManualPayment: (id: string, paymentId: string, reason: string, signal?: AbortSignal) =>
+      rosterWrite(`/api/v1/obligations/${id}/payments/${paymentId}/reverse`, 'POST', payment, signal, { reason }),
+    cancelObligation: (id: string, reason: string, signal?: AbortSignal) =>
+      rosterWrite(`/api/v1/obligations/${id}/cancel`, 'POST', obligation, signal, { reason }),
     confirmManualPayment: (id: string, command: ManualPaymentCommand, signal?: AbortSignal) =>
       rosterWrite(`/api/v1/obligations/${id}/manual-payments`, 'POST', manualPaymentResult, signal, command),
     previewCollection: (id: string, signal?: AbortSignal) =>
