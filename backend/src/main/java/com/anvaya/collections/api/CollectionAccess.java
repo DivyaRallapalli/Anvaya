@@ -17,7 +17,10 @@ public interface CollectionAccess {
     record Preview(String collectionId, String draftVersion, String title, String amountPaise, LocalDate dueDate,
                    String currency, List<Participant> participants, int participantCount, String projectedExpectedPaise,
                    boolean canActivate, List<Issue> validationIssues) {}
-    enum Reason { RESOURCE_NOT_FOUND, STALE_DRAFT_VERSION, COLLECTION_ACTIVATED, INVALID_PARTICIPANT_SELECTION }
+    record ActivationResult(String collectionId, String status, String draftVersion, int issuedObligationCount,
+                            Instant activatedAt, boolean replayed) {}
+    enum Reason { RESOURCE_NOT_FOUND, STALE_DRAFT_VERSION, COLLECTION_ACTIVATED, INVALID_PARTICIPANT_SELECTION,
+        ROSTER_CHANGED, EMPTY_PARTICIPANT_SELECTION, TEMPORARY_FAILURE }
     class Rejection extends RuntimeException {
         private final Reason reason;
         public Rejection(Reason reason) { super(reason.name()); this.reason = reason; }
@@ -28,4 +31,5 @@ public interface CollectionAccess {
     Collection get(long owner, long id);
     Page list(long owner, int page, int size, boolean activated);
     Preview preview(long owner, long id);
+    ActivationResult activate(long owner, long id, long reviewedVersion);
 }

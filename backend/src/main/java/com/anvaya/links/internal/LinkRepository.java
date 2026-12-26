@@ -27,6 +27,13 @@ class LinkRepository {
                 """, Long.class, owner, obligation, digest, envelope, keyId).stream().findFirst();
     }
 
+    boolean isInitial(Scope scope) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                select exists(select 1 from payment_link where collector_id=? and obligation_id=? and id=?
+                  and previous_link_id is null and revoked_at is null)
+                """, Boolean.class, scope.collectorId(), scope.obligationId(), scope.linkId()));
+    }
+
     Optional<Scope> discover(byte[] digest) {
         return jdbc.query("""
                 select collector_id, obligation_id, id from payment_link

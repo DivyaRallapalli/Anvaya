@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import './styles.css';
 import { AppShell, Button, ErrorState, Field, Loading, Status } from './ui';
 import { CollectionDirectory } from './CollectionDirectory';
+import { clearActivationRecovery } from './collections';
 import { GroupDirectory } from './GroupDirectory';
 import { ParticipantDirectory } from './ParticipantDirectory';
 import { ApiError } from './api';
@@ -32,7 +33,7 @@ function errorMessage(failure: unknown): string {
   }
 }
 
-function WorkspaceRoster({ client }: { client: ReturnType<typeof authClient> }) {
+function WorkspaceRoster({ client, collectorId }: { client: ReturnType<typeof authClient>; collectorId: string }) {
   const [section, setSection] = useState<'participants' | 'groups' | 'collections'>('participants');
   return <>
     <nav className="participant-pagination" aria-label="Workspace sections">
@@ -40,7 +41,7 @@ function WorkspaceRoster({ client }: { client: ReturnType<typeof authClient> }) 
       <Button aria-pressed={section === 'groups'} onClick={() => setSection('groups')}>Groups</Button>
       <Button aria-pressed={section === 'collections'} onClick={() => setSection('collections')}>Collections</Button>
     </nav>
-    {section === 'participants' ? <ParticipantDirectory client={client} /> : section === 'groups' ? <GroupDirectory client={client} /> : <CollectionDirectory client={client} />}
+    {section === 'participants' ? <ParticipantDirectory client={client} /> : section === 'groups' ? <GroupDirectory client={client} /> : <CollectionDirectory client={client} collectorId={collectorId} />}
   </>;
 }
 
@@ -157,12 +158,14 @@ function App() {
     pending.current = true; setBusy(true); setError('');
     try {
       await client.signOut();
+      clearActivationRecovery();
       setAccount(null);
       navigate('sign-in');
       setNotice('You have signed out.');
       try { await client.refresh(); } catch { client.clear(); }
     } catch (failure) {
       if (failure instanceof ApiError && failure.problem?.code === 'AUTHENTICATION_REQUIRED') {
+        clearActivationRecovery();
         setAccount(null); navigate('sign-in'); setNotice('Your session has ended. Sign in to continue.');
       } else setError(errorMessage(failure));
     } finally { pending.current = false; setBusy(false); }
@@ -179,7 +182,7 @@ function App() {
         <Button disabled={busy} onClick={() => void signOut()}>{busy ? 'Signing out…' : 'Sign out'}</Button>
       </div>
       {error && <ErrorState>{error}</ErrorState>}
-      <WorkspaceRoster key={account.id} client={client} />
+      <WorkspaceRoster key={account.id} client={client} collectorId={account.id} />
     </section>
   </AppShell>;
   const registration = mode === 'register';

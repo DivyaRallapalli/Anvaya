@@ -106,6 +106,12 @@ class LinkService implements LinkAccess {
     }
 
     @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean isInitial(Scope scope) {
+        return links.isInitial(scope);
+    }
+
+    @Override
     public Optional<Scope> discover(String token) {
         byte[] raw = LinkCrypto.parse(token);
         if (raw == null) return Optional.empty();

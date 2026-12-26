@@ -1,4 +1,4 @@
-import { draft, draftPage, preview } from './collections';
+import { activationResult, draft, draftPage, preview } from './collections';
 import type { Terms } from './collections';
 import { group, groupPage, membership } from './groups';
 import { participant, participantPage } from './participants';
@@ -61,6 +61,8 @@ export function authClient(onSessionExpired: () => void) {
       rosterWrite('/api/v1/collections', 'POST', draft, signal, input),
     editDraft: (id: string, input: Terms & { expectedDraftVersion: string; participantIds: string[] }, signal?: AbortSignal) =>
       rosterWrite(`/api/v1/collections/${id}/draft`, 'PUT', draft, signal, input),
+    activateCollection: (id: string, reviewedDraftVersion: string, signal?: AbortSignal) =>
+      rosterWrite(`/api/v1/collections/${id}/activate`, 'POST', activationResult, signal, { reviewedDraftVersion }),
     listGroups: (page: number, signal?: AbortSignal) =>
       request(`/api/v1/groups?page=${page}&size=25`, { decode: groupPage, signal }),
     getGroup: (id: string, signal?: AbortSignal) =>

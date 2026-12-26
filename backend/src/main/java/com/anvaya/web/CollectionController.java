@@ -29,6 +29,7 @@ class CollectionController {
         }
     }
     record UpdateRequest(String expectedDraftVersion, String title, String amountPaise, String dueDate, List<String> participantIds) {}
+    record ActivationRequest(String reviewedDraftVersion) {}
     private final CollectionAccess collections;
     private final Problems problems;
     CollectionController(CollectionAccess collections, Problems problems) {
@@ -75,6 +76,16 @@ class CollectionController {
         noQuery(request);
         emptyBody(request);
         return collections.preview(owner(), id(c));
+    }
+
+    @PostMapping(value = "/{c}/activate", consumes = "application/json")
+    CollectionAccess.ActivationResult activateCollection(@PathVariable String c, @RequestBody ActivationRequest input,
+                                                        HttpServletRequest request) {
+        noQuery(request);
+        long version;
+        try { version = ApiValues.version(input.reviewedDraftVersion()); }
+        catch (RuntimeException invalid) { throw ApiInputException.invalidField("reviewedDraftVersion"); }
+        return collections.activate(owner(), id(c), version);
     }
 
     @ExceptionHandler(CollectionAccess.Rejection.class)

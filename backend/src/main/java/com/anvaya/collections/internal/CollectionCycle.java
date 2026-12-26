@@ -35,6 +35,16 @@ class CollectionCycle {
     long groupId() { return groupId; }
     long version() { return draftVersion; }
     boolean activated() { return activatedAt != null; }
+    void activate(Instant now) {
+        if (activated()) throw new IllegalStateException("Collection already activated");
+        activatedAt = now;
+        updatedAt = now;
+    }
+    CollectionAccess.ActivationResult activationResult(int count, boolean replayed) {
+        if (!activated() || count < 1 || count > 500) throw new IllegalStateException("Invalid issued collection");
+        return new CollectionAccess.ActivationResult(id.toString(), "ACTIVATED", Long.toString(draftVersion),
+                count, activatedAt, replayed);
+    }
     void edit(CollectionAccess.Terms terms, Instant now) {
         draftVersion = Math.incrementExact(draftVersion);
         replace(terms, now);

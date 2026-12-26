@@ -2,6 +2,9 @@ package com.anvaya.collections.internal;
 
 import com.anvaya.collections.api.CollectionAccess;
 import com.anvaya.participants.api.GroupAccess;
+import com.anvaya.links.api.LinkAccess;
+import com.anvaya.obligations.api.ObligationIssuance;
+import java.util.ArrayList;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -17,10 +20,16 @@ class CollectionService implements CollectionAccess {
     private final SelectionRepository selections;
     private final GroupAccess groups;
 
-    CollectionService(CollectionRepository cycles, SelectionRepository selections, GroupAccess groups) {
+    private final ObligationIssuance obligations;
+    private final LinkAccess links;
+
+    CollectionService(CollectionRepository cycles, SelectionRepository selections, GroupAccess groups,
+                      ObligationIssuance obligations, LinkAccess links) {
         this.cycles = cycles;
         this.selections = selections;
         this.groups = groups;
+        this.obligations = obligations;
+        this.links = links;
     }
 
     @Override
@@ -88,6 +97,76 @@ class CollectionService implements CollectionAccess {
         var draft = cycle.dto(ids.size());
         return new Preview(draft.id(), draft.draftVersion(), draft.title(), draft.amountPaise(), draft.dueDate(),
                 draft.currency(), members, ids.size(), draft.projectedExpectedPaise(), issues.isEmpty(), issues);
+    }
+
+    @Override
+    public ActivationResult activate(long owner, long id, long reviewedVersion) {
+        try {
+            return links.retryIssuance(() -> activateLocked(owner, id, reviewedVersion));
+        } catch (ObligationIssuance.SelectionConflict conflict) {
+            // The failed issuance transaction has rolled back. Only a committed activation can be replayed.
+            return recoverActivation(owner, id);
+        } catch (LinkAccess.Rejection failure) {
+            if (failure.reason() == LinkAccess.Reason.LINK_CREDENTIAL_UNAVAILABLE)
+                return recoverActivation(owner, id);
+            throw new Rejection(TEMPORARY_FAILURE);
+        }
+    }
+
+    private ActivationResult recoverActivation(long owner, long id) {
+        try {
+            return links.retryIssuance(() -> {
+                var cycle = lockCycle(owner, id);
+                if (!cycle.activated()) throw new Rejection(TEMPORARY_FAILURE);
+                return replay(owner, cycle);
+            });
+        } catch (LinkAccess.Rejection failure) {
+            throw new Rejection(TEMPORARY_FAILURE);
+        }
+    }
+
+    private ActivationResult activateLocked(long owner, long id, long reviewedVersion) {
+        var cycle = lockCycle(owner, id);
+        if (cycle.activated()) return replay(owner, cycle);
+        if (cycle.version() != reviewedVersion) throw new Rejection(STALE_DRAFT_VERSION);
+        var ids = selections.ids(owner, id);
+        if (ids.isEmpty()) throw new Rejection(EMPTY_PARTICIPANT_SELECTION);
+        if (ids.size() > 500) throw new Rejection(ROSTER_CHANGED);
+        var members = groups.selectedMembers(owner, cycle.groupId(), ids, true);
+        if (!members.stream().map(GroupAccess.SelectedMember::id).toList().equals(ids)
+                || members.stream().anyMatch(member -> !member.currentGroupMember()))
+            throw new Rejection(ROSTER_CHANGED);
+
+        var issued = new ArrayList<ObligationIssuance.Issued>();
+        var issuedAt = now();
+        for (var member : members)
+            issued.add(obligations.issue(owner, id, member.id(), member.name(), issuedAt));
+        var initialLinks = new ArrayList<LinkAccess.Scope>();
+        for (var obligation : issued)
+            initialLinks.add(new LinkAccess.Scope(owner, obligation.id(), links.issueInitial(owner, obligation.id())));
+
+        if (!issued.equals(obligations.issued(owner, id))
+                || !issued.stream().map(ObligationIssuance.Issued::participantId).toList().equals(ids)
+                || !initialLinks.stream().allMatch(links::isInitial))
+            throw new IllegalStateException("Incomplete collection issuance");
+        cycle.activate(now());
+        cycles.flush();
+        return cycle.activationResult(issued.size(), false);
+    }
+
+    private CollectionCycle lockCycle(long owner, long id) {
+        long group = cycles.groupId(owner, id).orElseThrow(() -> new Rejection(RESOURCE_NOT_FOUND));
+        lockGroup(owner, group);
+        var cycle = cycles.lockOwned(owner, id).orElseThrow(() -> new Rejection(RESOURCE_NOT_FOUND));
+        if (cycle.groupId() != group) throw new Rejection(RESOURCE_NOT_FOUND);
+        return cycle;
+    }
+
+    private ActivationResult replay(long owner, CollectionCycle cycle) {
+        var issued = obligations.issued(owner, cycle.id());
+        if (!issued.stream().map(ObligationIssuance.Issued::participantId).toList().equals(selections.ids(owner, cycle.id())))
+            throw new IllegalStateException("Invalid issued collection");
+        return cycle.activationResult(issued.size(), true);
     }
 
     private void lockGroup(long owner, long group) {

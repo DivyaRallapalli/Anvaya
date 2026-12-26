@@ -307,6 +307,266 @@ class PostgreSqlIT {
                 Long.class, Long.parseLong(id), Long.parseLong(p))).isZero();
     }
 
+    private record ActivationFixture(BrowserSession session, long owner, String group, List<String> participants, String cycle) {
+        String path() { return "/api/v1/collections/" + cycle; }
+        String activation() { return path() + "/activate"; }
+    }
+
+    private ActivationFixture activationFixture(int count) throws Exception {
+        var session = participantCollector();
+        var post = org.springframework.http.HttpMethod.POST;
+        var put = org.springframework.http.HttpMethod.PUT;
+        var get = org.springframework.http.HttpMethod.GET;
+        long owner = json.readTree(authHttp("me", get, session, null, null).getBody()).get("id").asLong();
+        String group = json.readTree(authHttp("/api/v1/groups", post, session, Map.of("name", "Activation roster"), origin()).getBody()).get("id").asText();
+        var participants = new java.util.ArrayList<String>();
+        for (int i = 0; i < count; i++) {
+            var created = authHttp("/api/v1/participants", post, session, Map.of("name", "Member " + i), origin());
+            assertThat(created.getStatusCode().value()).isEqualTo(201);
+            String participant = json.readTree(created.getBody()).get("id").asText();
+            participants.add(participant);
+            assertThat(authHttp("/api/v1/groups/" + group + "/members/" + participant, put, session, null, origin())
+                    .getStatusCode().value()).isEqualTo(201);
+        }
+        var created = authHttp("/api/v1/collections", post, session, Map.of("groupId", group, "title", "Issued cycle",
+                "amountPaise", "9007199254740993", "dueDate", "2020-12-15"), origin());
+        assertThat(created.getStatusCode().value()).isEqualTo(201);
+        return new ActivationFixture(session, owner, group, participants, json.readTree(created.getBody()).get("id").asText());
+    }
+
+    private org.springframework.http.ResponseEntity<String> activate(ActivationFixture fixture, String version) throws Exception {
+        return authHttp(fixture.activation(), org.springframework.http.HttpMethod.POST, fixture.session(),
+                Map.of("reviewedDraftVersion", version), origin());
+    }
+
+    private List<Map<String, Object>> issuance(ActivationFixture fixture) {
+        return jdbc.queryForList("""
+                select o.id, o.participant_id, o.participant_name_at_issue, c.amount_paise, c.due_date, l.id as link_id
+                from payment_obligation o join collection_cycle c on c.id=o.cycle_id and c.collector_id=o.collector_id
+                join payment_link l on l.collector_id=o.collector_id and l.obligation_id=o.id
+                where o.collector_id=? and o.cycle_id=? order by o.participant_id
+                """, fixture.owner(), Long.parseLong(fixture.cycle()));
+    }
+
+    private void assertNoIssuance(ActivationFixture fixture) {
+        assertThat(jdbc.queryForObject("select activated_at is null from collection_cycle where collector_id=? and id=?",
+                Boolean.class, fixture.owner(), Long.parseLong(fixture.cycle()))).isTrue();
+        assertThat(jdbc.queryForObject("select count(*) from payment_obligation where collector_id=?", Long.class, fixture.owner())).isZero();
+        assertThat(jdbc.queryForObject("select count(*) from payment_link where collector_id=?", Long.class, fixture.owner())).isZero();
+    }
+
+    private void awaitGroupLockWaiters(int expected) throws InterruptedException {
+        long deadline = System.nanoTime() + java.time.Duration.ofSeconds(10).toNanos();
+        int waiting = 0;
+        while (waiting < expected && System.nanoTime() < deadline) {
+            waiting = jdbc.queryForObject("""
+                    select count(*) from pg_stat_activity where usename='test_runtime' and wait_event_type='Lock'
+                      and query like '%participant_group%' and query like '%for%update%'
+                    """, Integer.class);
+            if (waiting < expected) Thread.sleep(20);
+        }
+        assertThat(waiting).isEqualTo(expected);
+    }
+
+    private void lockFixtureGroup(Connection connection, ActivationFixture fixture) throws Exception {
+        connection.setAutoCommit(false);
+        try (var lock = connection.prepareStatement("select id from participant_group where collector_id=? and id=? for update")) {
+            lock.setLong(1, fixture.owner());
+            lock.setLong(2, Long.parseLong(fixture.group()));
+            lock.executeQuery().close();
+        }
+    }
+
+    @Test
+    void db003AndDb041ConcurrentActivationAndHistoricalReplay() throws Exception {
+        var fixture = activationFixture(10);
+        var post = org.springframework.http.HttpMethod.POST;
+        var put = org.springframework.http.HttpMethod.PUT;
+        var delete = org.springframework.http.HttpMethod.DELETE;
+        var get = org.springframework.http.HttpMethod.GET;
+        var review = json.readTree(authHttp(fixture.path() + "/preview", get, fixture.session(), null, null).getBody());
+        assertThat(review.get("participantCount").asInt()).isEqualTo(10);
+        assertNoIssuance(fixture);
+        var barrier = new java.util.concurrent.CyclicBarrier(2);
+        com.fasterxml.jackson.databind.JsonNode original;
+        try (var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            java.util.concurrent.Future<org.springframework.http.ResponseEntity<String>> first, second;
+            try (var gate = source(postgres.getDatabaseName(), MIGRATION, MIGRATION_PASSWORD).getConnection()) {
+                lockFixtureGroup(gate, fixture);
+                first = executor.submit(() -> { barrier.await(); return activate(fixture, "0"); });
+                second = executor.submit(() -> { barrier.await(); return activate(fixture, "0"); });
+                awaitGroupLockWaiters(2);
+                assertNoIssuance(fixture);
+                gate.commit();
+            }
+            var a = first.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            var b = second.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(a.getStatusCode().value()).isEqualTo(200);
+            assertThat(b.getStatusCode().value()).isEqualTo(200);
+            var x = json.readTree(a.getBody());
+            var y = json.readTree(b.getBody());
+            assertThat(List.of(x.get("replayed").asBoolean(), y.get("replayed").asBoolean())).containsExactlyInAnyOrder(false, true);
+            original = x.get("replayed").asBoolean() ? y : x;
+            var replay = (com.fasterxml.jackson.databind.node.ObjectNode) (x.get("replayed").asBoolean() ? x : y);
+            replay.put("replayed", false);
+            assertThat(replay).isEqualTo(original);
+        }
+        assertThat(original.size()).isEqualTo(6);
+        assertThat(original.get("status").asText()).isEqualTo("ACTIVATED");
+        assertThat(original.get("collectionId").asText()).isEqualTo(fixture.cycle());
+        assertThat(original.get("draftVersion").asText()).isEqualTo("0");
+        assertThat(original.get("issuedObligationCount").asInt()).isEqualTo(10);
+        var rows = issuance(fixture);
+        assertThat(rows).hasSize(10);
+        assertThat(rows.stream().map(row -> row.get("id")).distinct()).hasSize(10);
+        assertThat(rows.stream().map(row -> row.get("link_id")).distinct()).hasSize(10);
+        for (int i = 0; i < 10; i++) {
+            assertThat(rows.get(i).get("participant_id").toString()).isEqualTo(fixture.participants().get(i));
+            assertThat(rows.get(i).get("participant_name_at_issue")).isEqualTo("Member " + i);
+            assertThat(rows.get(i).get("amount_paise")).isEqualTo(9007199254740993L);
+            assertThat(rows.get(i).get("due_date").toString()).isEqualTo("2020-12-15");
+        }
+        assertThat(jdbc.queryForObject("""
+                select count(*) from payment_link where collector_id=? and previous_link_id is null and revoked_at is null
+                  and octet_length(token_digest)=32 and token_ciphertext is not null and encryption_key_id is not null
+                """, Long.class, fixture.owner())).isEqualTo(10);
+        var edit = Map.of("expectedDraftVersion", "0", "title", "Changed", "amountPaise", "1", "dueDate", "2020-12-16",
+                "participantIds", List.of(fixture.participants().get(0)));
+        problem(authHttp(fixture.path() + "/draft", put, fixture.session(), edit, origin()), 409, "COLLECTION_ACTIVATED");
+        problem(authHttp(fixture.path() + "/preview", get, fixture.session(), null, null), 409, "COLLECTION_ACTIVATED");
+        String removed = fixture.participants().get(0), renamed = fixture.participants().get(1);
+        assertThat(authHttp("/api/v1/participants/" + renamed, put, fixture.session(), json.createObjectNode().put("name", "Updated name").putNull("contactEmail").putNull("contactPhone"), origin()).getStatusCode().value()).isEqualTo(200);
+        assertThat(authHttp("/api/v1/groups/" + fixture.group() + "/members/" + removed, delete, fixture.session(), null, origin()).getStatusCode().value()).isEqualTo(204);
+        var replay = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(activate(fixture, "999").getBody());
+        assertThat(replay.get("replayed").asBoolean()).isTrue();
+        replay.put("replayed", false);
+        assertThat(replay).isEqualTo(original);
+        assertThat(issuance(fixture)).isEqualTo(rows);
+        var next = authHttp("/api/v1/collections", post, fixture.session(), Map.of("groupId", fixture.group(), "title", "Following cycle",
+                "amountPaise", "123", "dueDate", "2027-01-15"), origin());
+        assertThat(next.getStatusCode().value()).isEqualTo(201);
+        var following = new ActivationFixture(fixture.session(), fixture.owner(), fixture.group(), fixture.participants(), json.readTree(next.getBody()).get("id").asText());
+        assertThat(activate(following, "0").getStatusCode().value()).isEqualTo(200);
+        var followingRows = issuance(following);
+        assertThat(followingRows).hasSize(9);
+        assertThat(followingRows.getFirst().get("participant_name_at_issue")).isEqualTo("Updated name");
+        assertThat(followingRows.getFirst().get("amount_paise")).isEqualTo(123L);
+        assertThat(issuance(fixture)).isEqualTo(rows);
+    }
+
+    @Test
+    void db007ActivationValidationAndMembershipRace() throws Exception {
+        var fixture = activationFixture(2);
+        var other = participantCollector();
+        var post = org.springframework.http.HttpMethod.POST;
+        var put = org.springframework.http.HttpMethod.PUT;
+        var request = Map.of("reviewedDraftVersion", "0");
+        problem(authHttp(fixture.activation(), post, null, request, origin()), 401, "AUTHENTICATION_REQUIRED");
+        problem(authHttp(fixture.activation(), post, new BrowserSession(fixture.session().cookie(), null), request, origin()), 403, "CSRF_INVALID");
+        problem(authHttp(fixture.activation(), post, other, request, origin()), 404, "RESOURCE_NOT_FOUND");
+        problem(authHttp(fixture.activation(), post, fixture.session(), Map.of("reviewedDraftVersion", 0), origin()), 400, "MALFORMED_REQUEST");
+        problem(authHttp(fixture.activation(), post, fixture.session(), Map.of(), origin()), 422, "VALIDATION_FAILED");
+        problem(activate(fixture, "01"), 422, "VALIDATION_FAILED");
+        problem(activate(fixture, "1"), 409, "STALE_DRAFT_VERSION");
+        assertNoIssuance(fixture);
+        try (var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            java.util.concurrent.Future<org.springframework.http.ResponseEntity<String>> waiting;
+            try (var connection = source(postgres.getDatabaseName(), MIGRATION, MIGRATION_PASSWORD).getConnection()) {
+                lockFixtureGroup(connection, fixture);
+                waiting = executor.submit(() -> activate(fixture, "0"));
+                awaitGroupLockWaiters(1);
+                try (var remove = connection.prepareStatement("delete from group_membership where collector_id=? and group_id=? and participant_id=?")) {
+                    remove.setLong(1, fixture.owner());
+                    remove.setLong(2, Long.parseLong(fixture.group()));
+                    remove.setLong(3, Long.parseLong(fixture.participants().getFirst()));
+                    assertThat(remove.executeUpdate()).isEqualTo(1);
+                }
+                connection.commit();
+            }
+            problem(waiting.get(30, java.util.concurrent.TimeUnit.SECONDS), 409, "ROSTER_CHANGED");
+        }
+        assertNoIssuance(fixture);
+        var empty = Map.of("expectedDraftVersion", "0", "title", "Empty", "amountPaise", "100", "dueDate", "2020-01-01", "participantIds", List.of());
+        assertThat(authHttp(fixture.path() + "/draft", put, fixture.session(), empty, origin()).getStatusCode().value()).isEqualTo(200);
+        problem(activate(fixture, "0"), 409, "STALE_DRAFT_VERSION");
+        problem(activate(fixture, "1"), 422, "EMPTY_PARTICIPANT_SELECTION");
+        assertNoIssuance(fixture);
+    }
+
+    @Test
+    void db004ActivationRollsBackPartialObligationsAndLinksAndRetriesTransientFailure() throws Exception {
+        var fixture = activationFixture(3);
+        var migration = migrationJdbc(postgres.getDatabaseName());
+        // Test-only triggers interrupt the second write in each owning module. The runtime role performs the real command.
+        for (String table : List.of("payment_obligation", "payment_link")) {
+            migration.execute("""
+                    create function imp009_fail() returns trigger language plpgsql as $fixture$
+                    begin
+                      if (select count(*) from %s where collector_id=new.collector_id) > 0 then
+                        raise exception 'Fictional issuance interruption' using errcode='23514';
+                      end if;
+                      return new;
+                    end $fixture$
+                    """.formatted(table));
+            try {
+                migration.execute("create trigger imp009_fail before insert on " + table
+                        + " for each row when (new.collector_id=" + fixture.owner() + ") execute function imp009_fail()");
+                var result = activate(fixture, "0");
+                problem(result, table.equals("payment_link") ? 503 : 500, table.equals("payment_link") ? "TEMPORARY_FAILURE" : "INTERNAL_ERROR");
+                assertNoIssuance(fixture);
+            } finally {
+                migration.execute("drop trigger if exists imp009_fail on " + table);
+                migration.execute("drop function imp009_fail()");
+            }
+        }
+        // Force a real conflict on the selected participant uniqueness constraint inside the command.
+        migration.execute("""
+                create function imp009_fail() returns trigger language plpgsql as $fixture$
+                begin
+                  if pg_trigger_depth()=1 and exists(select 1 from payment_obligation where collector_id=new.collector_id) then
+                    insert into payment_obligation(collector_id, cycle_id, participant_id, participant_name_at_issue, issued_at)
+                    values (new.collector_id, new.cycle_id, new.participant_id, new.participant_name_at_issue, new.issued_at);
+                  end if;
+                  return new;
+                end $fixture$
+                """);
+        try {
+            migration.execute("create trigger imp009_fail before insert on payment_obligation for each row when (new.collector_id="
+                    + fixture.owner() + ") execute function imp009_fail()");
+            problem(activate(fixture, "0"), 503, "TEMPORARY_FAILURE");
+            assertNoIssuance(fixture);
+        } finally {
+            migration.execute("drop trigger if exists imp009_fail on payment_obligation");
+            migration.execute("drop function imp009_fail()");
+        }
+
+        // The nontransactional sequence makes a single serialization failure occur after a link was written.
+        migration.execute("create sequence imp009_failure_sequence");
+        migration.execute("grant usage on sequence imp009_failure_sequence to test_runtime");
+        migration.execute("""
+                create function imp009_fail() returns trigger language plpgsql as $fixture$
+                begin
+                  if nextval('imp009_failure_sequence') = 2 then
+                    raise exception 'Fictional serialization failure' using errcode='40001';
+                  end if;
+                  return new;
+                end $fixture$
+                """);
+        try {
+            migration.execute("create trigger imp009_fail before insert on payment_link for each row when (new.collector_id="
+                    + fixture.owner() + ") execute function imp009_fail()");
+            assertThat(activate(fixture, "0").getStatusCode().value()).isEqualTo(200);
+            assertThat(migration.queryForObject("select last_value from imp009_failure_sequence", Long.class)).isEqualTo(5);
+            assertThat(issuance(fixture)).hasSize(3);
+            assertThat(jdbc.queryForObject("select count(*) from payment_obligation where collector_id=?", Long.class, fixture.owner())).isEqualTo(3);
+            assertThat(jdbc.queryForObject("select count(*) from payment_link where collector_id=?", Long.class, fixture.owner())).isEqualTo(3);
+        } finally {
+            migration.execute("drop trigger if exists imp009_fail on payment_link");
+            migration.execute("drop function imp009_fail()");
+            migration.execute("drop sequence imp009_failure_sequence");
+        }
+    }
+
     @Test
     void collectionDraftContractsAndExactProjection() throws Exception {
         var get = org.springframework.http.HttpMethod.GET;

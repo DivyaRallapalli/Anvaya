@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 
 test.use({ trace: 'off' });
 
-test('collection drafts capture a reusable roster and support exact editable previews', async ({ page, context }) => {
+test('collection review, roster revalidation and activation support exact previews and safe replay', async ({ page, context }) => {
   test.skip(process.env.ANVAYA_LIVE_TEST !== '1', 'Requires running backend and PostgreSQL');
   const base = process.env.ANVAYA_PACKAGED_TEST === '1'
     ? `http://127.0.0.1:${process.env.ANVAYA_LOCAL_API_PORT ?? '8080'}` : '';
@@ -56,12 +56,29 @@ test('collection drafts capture a reusable roster and support exact editable pre
   await page.getByRole('button', { name: 'Reload preview' }).click();
   await expect(page.getByText('Draft · Version 1')).toBeVisible();
 
-  await page.getByRole('button', { name: 'Groups', exact: true }).click();
-  await page.getByRole('button', { name: 'Collection roster · 1 members' }).click();
-  await page.getByRole('button', { name: /Remove First member/ }).click();
-  await expect(page.getByText('No members yet.')).toBeVisible();
-  await page.getByRole('button', { name: 'Collections', exact: true }).click();
-  await page.getByRole('button', { name: 'Review December fees' }).click();
+  const rosterTab = await context.newPage();
+  await rosterTab.goto(`${base}/workspace`);
+  await rosterTab.getByRole('button', { name: 'Collections', exact: true }).click();
+  await rosterTab.getByRole('button', { name: 'Review December fees' }).click();
+  await rosterTab.getByRole('button', { name: 'Edit draft' }).click();
+  await rosterTab.getByRole('button', { name: 'Save and preview' }).click();
+  await expect(rosterTab.getByText('Draft · Version 2')).toBeVisible();
+  await page.getByRole('button', { name: 'Activate collection' }).click();
+  await page.getByRole('button', { name: 'Confirm activation', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('This draft has changed.');
+  await expect(page.getByRole('button', { name: 'Activate collection' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Refresh preview' }).click();
+  await expect(page.getByText('Draft · Version 2')).toBeVisible();
+  await rosterTab.getByRole('button', { name: 'Groups', exact: true }).click();
+  await rosterTab.getByRole('button', { name: 'Collection roster · 1 members' }).click();
+  await rosterTab.getByRole('button', { name: /Remove First member/ }).click();
+  await expect(rosterTab.getByText('No members yet.')).toBeVisible();
+  await rosterTab.close();
+  await page.getByRole('button', { name: 'Activate collection' }).click();
+  await page.getByRole('button', { name: 'Confirm activation', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('The group roster has changed.');
+  await expect(page.getByRole('button', { name: 'Activate collection' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Refresh preview' }).click();
   await expect(page.getByText('First member (removed from group)')).toBeVisible();
   await expect(page.getByRole('alert')).toContainText('Remove participants who are no longer in the group.');
   await page.getByRole('button', { name: 'Edit draft' }).click();
@@ -71,9 +88,10 @@ test('collection drafts capture a reusable roster and support exact editable pre
   await page.getByLabel('Amount per participant (INR)').fill('12.34');
   await page.getByLabel('First member (removed from group)').uncheck();
   await page.getByRole('button', { name: 'Save and preview' }).click();
-  await expect(page.getByText('Draft · Version 2')).toBeVisible();
+  await expect(page.getByText('Draft · Version 3')).toBeVisible();
   await expect(page.getByText('Projected total')).toContainText('₹0.00');
   await expect(page.getByText('Select at least one participant.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Activate collection' })).toBeDisabled();
 
   await page.getByRole('button', { name: 'Groups', exact: true }).click();
   await page.getByRole('button', { name: 'Collection roster · 0 members' }).click();
@@ -93,5 +111,49 @@ test('collection drafts capture a reusable roster and support exact editable pre
   await page.getByRole('button', { name: 'Back to collections' }).click();
   await expect(page.getByRole('button', { name: 'Review December fees' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Review January fees' })).toBeVisible();
+  await page.getByRole('button', { name: 'Review January fees' }).click();
+  await page.getByRole('button', { name: 'Activate collection' }).click();
+  await expect(page.getByText('Issue 1 obligation totaling ₹10.50.')).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel activation' }).click();
+  await expect(page.getByRole('button', { name: 'Activate collection' })).toBeEnabled();
+
+  // The server commits the first activation, but its response is lost. Recovery is user initiated.
+  let requests = 0;
+  await page.route('**/api/v1/collections/*/activate', async route => {
+    requests++;
+    expect(route.request().postDataJSON()).toEqual({ reviewedDraftVersion: '0' });
+    if (requests === 1) {
+      const response = await route.fetch();
+      expect(response.status()).toBe(200);
+      const result = await response.json();
+      expect(result.replayed).toBe(false);
+      await route.abort('failed');
+    } else {
+      await route.continue();
+    }
+  });
+  await page.getByRole('button', { name: 'Activate collection' }).click();
+  await page.getByRole('button', { name: 'Confirm activation', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('The activation outcome is uncertain.');
+  expect(requests).toBe(1);
+  await expect(page.getByRole('button', { name: 'Edit draft' })).toBeDisabled();
+  await page.reload();
+  await page.getByRole('button', { name: 'Collections', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Check activation outcome' })).toBeVisible();
+  expect(requests).toBe(1);
+  const check = page.getByRole('button', { name: 'Check activation outcome' });
+  await check.focus();
+  await check.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Collection activated' })).toBeVisible();
+  await expect(page.getByText('1 obligation issued.')).toBeVisible();
+  await expect(page.getByText('Confirmed previously completed activation.')).toBeVisible();
+  expect(requests).toBe(2);
+  await page.getByRole('button', { name: 'Back to collections' }).click();
+  await expect(page.getByRole('button', { name: 'Review January fees' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Review December fees' })).toBeVisible();
+  await page.reload();
+  await page.getByRole('button', { name: 'Collections', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Create collection' })).toBeVisible();
+  expect(requests).toBe(2);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });

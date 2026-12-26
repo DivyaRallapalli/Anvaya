@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { authClient } from './auth';
-import type { Draft, DraftPage, Preview } from './collections';
+import type { ActivationResult, Draft, DraftPage, Preview } from './collections';
+import { clearActivationRecovery, readActivationRecovery, rememberActivation } from './collections';
 import type { GroupPage } from './groups';
 import type { ParticipantPage } from './participants';
 import { ApiError } from './api';
@@ -9,11 +10,13 @@ import { boundedInteger, decimalToPaise, formatInr, istDate, paiseToDecimal } fr
 import { Button, Card, EmptyState, ErrorState, Field, Loading, Status } from './ui';
 
 type Client = ReturnType<typeof authClient>;
-type View = { kind: 'list' } | { kind: 'create' } | { kind: 'detail'; id: string };
+type View = { kind: 'list' } | { kind: 'create' } | { kind: 'detail'; id: string } | { kind: 'recovery' };
 function message(failure: unknown) {
   if (failure instanceof ApiError) {
     switch (failure.problem?.code) {
-      case 'STALE_DRAFT_VERSION': return 'This draft has changed. Reload the preview before editing again.';
+      case 'ROSTER_CHANGED': return 'The group roster has changed. Refresh the preview and edit the selection before activating.';
+      case 'EMPTY_PARTICIPANT_SELECTION': return 'Select at least one participant before activating.';
+      case 'STALE_DRAFT_VERSION': return 'This draft has changed. Reload the preview and review the current terms.';
       case 'RESOURCE_NOT_FOUND': return 'Collection, group or selected participant is unavailable. Refresh the roster and review your selection.';
       case 'INVALID_PARTICIPANT_SELECTION': return 'Select at most 500 unique members. Choose a subset for larger rosters.';
       case 'CSRF_INVALID': return 'Your security token has changed. Submit again.';
@@ -171,19 +174,28 @@ function DraftForm({ client, initial, groupId: fixedGroup, saved, cancel }: {
   </Card>;
 }
 
-export function CollectionDirectory({ client }: { client: Client }) {
-  const [view, setView] = useState<View>({ kind: 'list' });
+export function CollectionDirectory({ client, collectorId }: { client: Client; collectorId: string }) {
+  const [recovery] = useState(() => readActivationRecovery(collectorId));
+  const [view, setView] = useState<View>({ kind: recovery ? 'recovery' : 'list' });
   const [page, setPage] = useState(0);
   const [list, setList] = useState<DraftPage>();
   const [detail, setDetail] = useState<Draft>();
   const [preview, setPreview] = useState<Preview>();
   const [editing, setEditing] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!recovery);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [retry, setRetry] = useState(0);
+  const [confirming, setConfirming] = useState(false);
+  const [activating, setActivating] = useState(false);
+  const [activationError, setActivationError] = useState('');
+  const [needsReview, setNeedsReview] = useState(false);
+  const [uncertain, setUncertain] = useState(!!recovery);
+  const [activated, setActivated] = useState<ActivationResult>();
+  const pendingActivation = useRef<AbortController | null>(null);
+  useEffect(() => () => pendingActivation.current?.abort(), []);
   useEffect(() => {
-    if (view.kind === 'create') return;
+    if (view.kind === 'create' || view.kind === 'recovery') return;
     const controller = new AbortController();
     async function load() {
       if (view.kind === 'list') {
@@ -201,14 +213,51 @@ export function CollectionDirectory({ client }: { client: Client }) {
   function navigate(next: View) {
     setView(next); setEditing(false); setDetail(undefined); setPreview(undefined);
     setError(''); setNotice(''); setLoading(next.kind !== 'create');
+    setConfirming(false); setActivationError(''); setNeedsReview(false); setUncertain(false); setActivated(undefined);
   }
-  function refresh() { setEditing(false); setError(''); setLoading(true); setRetry(value => value + 1); }
+  function refresh() {
+    setEditing(false); setError(''); setLoading(true); setRetry(value => value + 1);
+    setConfirming(false); setActivationError(''); setNeedsReview(false); setUncertain(false);
+  }
+  async function activate() {
+    const command = view.kind === 'recovery' ? recovery : preview;
+    if (!command || (!confirming && view.kind !== 'recovery') || pendingActivation.current || needsReview) return;
+    const controller = new AbortController();
+    rememberActivation(collectorId, command);
+    pendingActivation.current = controller;
+    setActivating(true); setActivationError('');
+    try {
+      const result = await client.activateCollection(command.collectionId, command.draftVersion, controller.signal);
+      if (controller.signal.aborted) return;
+      if (result.collectionId !== command.collectionId) throw new Error('Unexpected collection');
+      clearActivationRecovery();
+      setActivated(result); setUncertain(false); setConfirming(false);
+      setList(undefined);
+    } catch (failure) {
+      if (controller.signal.aborted) return;
+      const code = failure instanceof ApiError ? failure.problem?.code : undefined;
+      if (code === 'STALE_DRAFT_VERSION' || code === 'ROSTER_CHANGED' || code === 'EMPTY_PARTICIPANT_SELECTION' || code === 'RESOURCE_NOT_FOUND') {
+        clearActivationRecovery();
+        setNeedsReview(true); setConfirming(false); setUncertain(false);
+        setActivationError(message(failure));
+      } else if (!(failure instanceof ApiError) || failure.kind !== 'http' || code === 'COMMAND_OUTCOME_UNKNOWN' || code === 'UNEXPECTED_RESPONSE') {
+        setUncertain(true);
+        setActivationError('The activation outcome is uncertain. Check by replaying this same reviewed collection.');
+      } else {
+        if (!uncertain) clearActivationRecovery();
+        setActivationError(message(failure));
+      }
+    } finally {
+      pendingActivation.current = null;
+      if (!controller.signal.aborted) setActivating(false);
+    }
+  }
   function saved(draft: Draft) { navigate({ kind: 'detail', id: draft.id }); setNotice('Draft saved.'); }
   return <section className="participant-directory" aria-labelledby="collections-title">
     <h2 id="collections-title">Collections</h2>
     {notice && <Status>{notice}</Status>}
     {error && <ErrorState>{error} <Button onClick={refresh}>Retry</Button></ErrorState>}
-    {view.kind !== 'list' && <Button onClick={() => navigate({ kind: 'list' })}>Back to collections</Button>}
+    {view.kind !== 'list' && <Button disabled={activating || uncertain} onClick={() => navigate({ kind: 'list' })}>Back to collections</Button>}
     {loading && <Loading>Loading collections…</Loading>}
     {view.kind === 'list' && <>
       <Button onClick={() => navigate({ kind: 'create' })}>Create collection</Button>
@@ -220,7 +269,18 @@ export function CollectionDirectory({ client }: { client: Client }) {
       {list && <Pager data={list} label="Collection pages" onPage={next => { setLoading(true); setPage(next); }} />}
     </>}
     {view.kind === 'create' && <DraftForm client={client} saved={saved} cancel={() => navigate({ kind: 'list' })} />}
-    {view.kind === 'detail' && detail && preview && !loading && (editing
+    {view.kind === 'recovery' && !activated && <Card title="Check activation outcome">
+      <p>A collection activation was submitted at reviewed version {recovery?.draftVersion}. Check the result using the same reviewed collection.</p>
+      {activationError && <ErrorState>{activationError}</ErrorState>}
+      <Button disabled={activating || needsReview} onClick={() => void activate()}>{activating ? 'Checking…' : 'Check activation outcome'}</Button>
+    </Card>}
+    {activated && <Card title="Collection activated">
+      <Status>{activated.issuedObligationCount} {activated.issuedObligationCount === 1 ? 'obligation issued' : 'obligations issued'}.</Status>
+      {preview && preview.draftVersion === activated.draftVersion && <p>{preview.title}</p>}
+      <p>Issued version {activated.draftVersion}</p>
+      {activated.replayed && <p>Confirmed previously completed activation.</p>}
+    </Card>}
+    {view.kind === 'detail' && detail && preview && !loading && !activated && (editing
       ? <DraftForm client={client} initial={preview} groupId={detail.groupId} saved={saved} cancel={refresh} />
       : <Card title="Collection preview">
         <h3>{preview.title}</h3>
@@ -233,8 +293,15 @@ export function CollectionDirectory({ client }: { client: Client }) {
         {preview.participants.length === 0 ? <p>No selected participants.</p> : <ul>
           {preview.participants.map(member => <li key={member.id}>{member.name}{!member.currentGroupMember && ' (removed from group)'}</li>)}
         </ul>}
-        <Button onClick={() => setEditing(true)}>Edit draft</Button>
-        <Button onClick={refresh}>Refresh preview</Button>
+        {activationError && <ErrorState>{activationError}</ErrorState>}
+        {confirming ? <fieldset disabled={activating}>
+          <legend>Confirm activation</legend>
+          <p>Issue {preview.participantCount} {preview.participantCount === 1 ? 'obligation' : 'obligations'} totaling {formatInr(preview.projectedExpectedPaise)}. Collection terms and selected participants will be fixed.</p>
+          <Button onClick={() => void activate()}>{activating ? 'Activating…' : uncertain ? 'Check activation outcome' : 'Confirm activation'}</Button>
+          {!uncertain && <Button onClick={() => { setConfirming(false); setActivationError(''); }}>Cancel activation</Button>}
+        </fieldset> : <Button disabled={!preview.canActivate || needsReview} onClick={() => setConfirming(true)}>Activate collection</Button>}
+        <Button disabled={confirming || activating || uncertain} onClick={() => setEditing(true)}>Edit draft</Button>
+        <Button disabled={confirming || activating || uncertain} onClick={refresh}>Refresh preview</Button>
       </Card>)}
   </section>;
 }

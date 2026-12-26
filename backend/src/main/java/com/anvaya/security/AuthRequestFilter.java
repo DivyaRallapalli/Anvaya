@@ -75,7 +75,8 @@ public final class AuthRequestFilter extends OncePerRequestFilter {
                 || operation.matches("(PUT|DELETE) /api/v1/groups/[^/]+/members/[^/]+")
                 || operation.matches("(GET|POST) /api/v1/collections")
                 || operation.matches("GET /api/v1/collections/[^/]+(/preview)?")
-                || operation.matches("PUT /api/v1/collections/[^/]+/draft");
+                || operation.matches("PUT /api/v1/collections/[^/]+/draft")
+                || operation.matches("POST /api/v1/collections/[^/]+/activate");
         boolean protectedOperation = PROTECTED.contains(operation) || collectorOperation;
         if (!BOOTSTRAP.contains(operation) && !protectedOperation) {
             problems.write(request, response, FORBIDDEN);

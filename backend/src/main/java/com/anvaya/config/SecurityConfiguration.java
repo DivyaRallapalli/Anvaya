@@ -95,7 +95,7 @@ public class SecurityConfiguration {
                         .requestMatchers(HttpMethod.PUT, "/api/v1/groups/{g}/members/{p}").authenticated()
                         .requestMatchers(HttpMethod.DELETE, "/api/v1/groups/{g}/members/{p}").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/v1/collections", "/api/v1/collections/{c}", "/api/v1/collections/{c}/preview").authenticated()
-                        .requestMatchers(HttpMethod.POST, "/api/v1/collections").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/collections", "/api/v1/collections/{c}/activate").authenticated()
                         .requestMatchers(HttpMethod.PUT, "/api/v1/collections/{c}/draft").authenticated()
                         .anyRequest().denyAll())
                 .exceptionHandling(errors -> errors.accessDeniedHandler((request, response, failure) -> {

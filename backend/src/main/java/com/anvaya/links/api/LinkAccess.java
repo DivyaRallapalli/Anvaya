@@ -30,6 +30,9 @@ public interface LinkAccess {
      */
     long issueInitial(long collectorId, long obligationId);
 
+    /** Verify the exact freshly issued, valid root in the caller's activation transaction. */
+    boolean isInitial(Scope scope);
+
     /** Unlocked discovery only. No authorization is established until exact revalidation under locks. */
     Optional<Scope> discover(String token);
 

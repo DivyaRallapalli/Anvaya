@@ -118,7 +118,7 @@
     "id": "activateCollection",
     "method": "POST",
     "path": "/api/v1/collections/{c}/activate",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "getCollection",
