@@ -250,7 +250,7 @@ test('collection review, roster revalidation and activation support exact previe
     await page.getByLabel('Obligation status').selectOption('PAID');
     await expect(page.getByLabel('Collection completion')).toHaveAttribute('value', '100.00');
     await page.getByRole('button', { name: 'View First member' }).click();
-    await expect(page.getByText('MANUAL_CASH · ₹10.50')).toBeVisible();
+    await expect(page.getByText('Manual cash · ₹10.50')).toBeVisible();
     await expect(page.getByText('Current link: Available')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Regenerate link' })).toHaveCount(0);
     const statusPage = await context.newPage();

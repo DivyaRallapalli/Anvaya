@@ -1,4 +1,4 @@
-import { boundedInteger, exactInteger, istDate, utcInstant } from './precision';
+import { boundedInteger, canonicalUuid, exactInteger, istDate, utcInstant } from './precision';
 import type { ValidationIssue } from './api';
 
 export interface Terms { title: string; amountPaise: string; dueDate: string }
@@ -123,7 +123,7 @@ export interface Obligation {
 }
 export interface ObligationPage { items: Obligation[]; page: number; size: number; totalItems: string }
 export interface ObligationDetail extends Obligation {
-  activePayment: { channel: string; amountPaise: string; recordedAt: string; paymentDate: string | null; externalUpiReference: string | null; simulatedReference: string | null } | null;
+  activePayment: Payment | null;
   latestAttempt: { status: string; attemptNumber: number; initiatedAt: string; deadlineAt: string; resolvedAt: string | null; failureReason: string | null } | null;
 }
 export interface Reconciliation { collectionId: string; businessDate: string; asOf: string; totals: Totals;
@@ -167,12 +167,8 @@ export const obligationPage = (value: unknown): ObligationPage => pageOf(value, 
 const nullableString = (value: unknown) => value === null ? null : string(value);
 export function obligationDetail(value: unknown): ObligationDetail {
   const data = record(value);
-  const payment = data.activePayment === null ? null : record(data.activePayment);
   const attempt = data.latestAttempt === null ? null : record(data.latestAttempt);
-  return { ...obligation(value), activePayment: payment && { channel: string(payment.channel),
-    amountPaise: integer(payment.amountPaise), recordedAt: utcInstant(payment.recordedAt),
-    paymentDate: payment.paymentDate === null ? null : istDate(payment.paymentDate),
-    externalUpiReference: nullableString(payment.externalUpiReference), simulatedReference: nullableString(payment.simulatedReference) },
+  return { ...obligation(value), activePayment: data.activePayment === null ? null : payment(data.activePayment),
     latestAttempt: attempt && { status: string(attempt.status), attemptNumber: count(attempt.attemptNumber, 2147483647),
       initiatedAt: utcInstant(attempt.initiatedAt), deadlineAt: utcInstant(attempt.deadlineAt),
       resolvedAt: attempt.resolvedAt === null ? null : utcInstant(attempt.resolvedAt), failureReason: nullableString(attempt.failureReason) } };
@@ -184,4 +180,51 @@ export function reconciliation(value: unknown): Reconciliation {
   return { collectionId: integer(data.collectionId), businessDate: istDate(data.businessDate), asOf: utcInstant(data.asOf),
     totals: totals(data.totals), obligationCounts: { paid: count(counts.paid), overdue: count(counts.overdue),
       outstanding: count(counts.outstanding), cancelled: count(counts.cancelled) } };
+}
+
+export type ManualChannel = 'MANUAL_CASH' | 'MANUAL_UPI';
+export interface ManualPaymentCommand {
+  manualRequestId: string; channel: ManualChannel; amountPaise: string; paymentDate: string;
+  externalUpiReference: string | null;
+}
+export interface Payment {
+  id: string; obligationId: string; channel: ManualChannel | 'SIMULATED'; amountPaise: string;
+  attemptId: string | null; simulatedReference: string | null; manualRequestId: string | null;
+  paymentDate: string | null; externalUpiReference: string | null; recordedBy: string | null; recordedAt: string;
+  status: 'ACTIVE' | 'REVERSED'; reversal: { reversedBy: string; reversedAt: string; reason: string } | null;
+}
+export interface PaymentPage { items: Payment[]; page: number; size: number; totalItems: string }
+export interface ManualPaymentResult extends Payment { replayed: boolean }
+
+export function payment(value: unknown): Payment {
+  const data = record(value);
+  const { channel, status } = data;
+  if (data.currency !== 'INR' || (channel !== 'MANUAL_CASH' && channel !== 'MANUAL_UPI' && channel !== 'SIMULATED')
+      || (status !== 'ACTIVE' && status !== 'REVERSED')) throw new Error('Invalid payment');
+  const reversal = data.reversal === null ? null : record(data.reversal);
+  if ((status === 'REVERSED') !== (reversal !== null)) throw new Error('Invalid reversal');
+  return { id: integer(data.id), obligationId: integer(data.obligationId), channel, status, amountPaise: integer(data.amountPaise),
+    attemptId: data.attemptId === null ? null : integer(data.attemptId),
+    simulatedReference: data.simulatedReference === null ? null : canonicalUuid(data.simulatedReference),
+    manualRequestId: data.manualRequestId === null ? null : canonicalUuid(data.manualRequestId),
+    paymentDate: data.paymentDate === null ? null : istDate(data.paymentDate), externalUpiReference: nullableString(data.externalUpiReference),
+    recordedBy: data.recordedBy === null ? null : integer(data.recordedBy), recordedAt: utcInstant(data.recordedAt),
+    reversal: reversal && { reversedBy: integer(reversal.reversedBy), reversedAt: utcInstant(reversal.reversedAt), reason: string(reversal.reason) } };
+}
+export const paymentPage = (value: unknown): PaymentPage => pageOf(value, payment);
+export function manualPaymentResult(value: unknown): ManualPaymentResult {
+  const data = record(value);
+  const receipt = payment(value);
+  if (typeof data.replayed !== 'boolean' || receipt.channel === 'SIMULATED') throw new Error('Invalid confirmation');
+  return { ...receipt, replayed: data.replayed };
+}
+export function paymentChannelLabel(channel: Payment['channel']): string {
+  return { MANUAL_CASH: 'Manual cash', MANUAL_UPI: 'Manual external UPI', SIMULATED: 'Simulated online' }[channel];
+}
+export function normalizedUpiReference(value: string): string | null {
+  // eslint-disable-next-line no-control-regex -- exact Unicode White_Space includes control characters.
+  const trimmed = value.replace(/^[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/gu, '');
+  // eslint-disable-next-line no-control-regex -- PostgreSQL text cannot contain NUL.
+  if ([...trimmed].length > 256 || /[\u0000\ud800-\udfff]/u.test(trimmed)) throw new Error('Invalid UPI reference');
+  return trimmed || null;
 }

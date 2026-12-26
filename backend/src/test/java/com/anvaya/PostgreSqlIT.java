@@ -433,6 +433,244 @@ class PostgreSqlIT {
         assertThat(cancelled.get("items").get(0).get("cancellation").get("reason").asText()).isEqualTo("Fictional cancellation");
     }
 
+    private String debtPath(Map<String, Object> row) { return "/api/v1/obligations/" + row.get("id"); }
+
+    private Map<String, Object> manualCommand(UUID request, String channel, String amount, String date, String reference) {
+        var input = new java.util.HashMap<String, Object>();
+        input.put("manualRequestId", request.toString());
+        input.put("channel", channel);
+        input.put("amountPaise", amount);
+        input.put("paymentDate", date);
+        input.put("externalUpiReference", reference);
+        return input;
+    }
+
+    private org.springframework.http.ResponseEntity<String> confirm(ActivationFixture fixture,
+            String obligation, Map<String, Object> input) throws Exception {
+        return authHttp(obligation + "/manual-payments", org.springframework.http.HttpMethod.POST, fixture.session(), input, origin());
+    }
+
+    @Test
+    void manualPaymentsHistoryAndOwnershipContract() throws Exception {
+        String amount = "9007199254740993";
+        var fixture = activationFixture(5, amount, "2020-12-15");
+        assertThat(activate(fixture, "0").getStatusCode().value()).isEqualTo(200);
+        var rows = issuance(fixture);
+        String first = debtPath(rows.get(0)), second = debtPath(rows.get(1)), third = debtPath(rows.get(2));
+        String fourth = debtPath(rows.get(3)), fifth = debtPath(rows.get(4));
+        var get = org.springframework.http.HttpMethod.GET;
+        var post = org.springframework.http.HttpMethod.POST;
+        UUID request = UUID.randomUUID();
+        var cash = manualCommand(request, "MANUAL_CASH", amount, "2019-01-01", " ");
+        problem(authHttp(first + "/manual-payments", post, null, cash, origin()), 401, "AUTHENTICATION_REQUIRED");
+        problem(authHttp(first + "/manual-payments", post, new BrowserSession(fixture.session().cookie(), null), cash, origin()), 403, "CSRF_INVALID");
+        problem(confirm(fixture, first, manualCommand(UUID.randomUUID(), "MANUAL_CASH", "1", "2019-01-01", null)), 422, "FULL_AMOUNT_REQUIRED");
+        problem(confirm(fixture, first, manualCommand(UUID.randomUUID(), "MANUAL_CASH", "9007199254740994", "2019-01-01", null)), 422, "FULL_AMOUNT_REQUIRED");
+        problem(confirm(fixture, first, manualCommand(UUID.randomUUID(), "MANUAL_CASH", amount, "9999-01-01", null)), 422, "INVALID_PAYMENT_FIELDS");
+        problem(confirm(fixture, first, manualCommand(UUID.randomUUID(), "MANUAL_CASH", amount, "2020-02-30", null)), 422, "INVALID_PAYMENT_FIELDS");
+        problem(confirm(fixture, first, manualCommand(UUID.randomUUID(), "MANUAL_CASH", amount, "2019-01-01", "incompatible")), 422, "INVALID_PAYMENT_FIELDS");
+        problem(confirm(fixture, first, manualCommand(UUID.randomUUID(), "SIMULATED", amount, "2019-01-01", null)), 422, "INVALID_PAYMENT_FIELDS");
+        var numeric = new java.util.HashMap<>(cash); numeric.put("amountPaise", 100);
+        problem(confirm(fixture, first, numeric), 400, "MALFORMED_REQUEST");
+        var token = credential(json.readTree(authHttp(first + "/payment-link", get, fixture.session(), null, null).getBody()));
+        var attempt = new org.springframework.transaction.support.TransactionTemplate(transactionManager).execute(tx -> {
+            long id = jdbc.queryForObject("""
+                    insert into payment_attempt(collector_id,obligation_id,initiating_link_id,attempt_number,initiated_at,deadline_at)
+                    values (?,?,?,1,now(),now()+interval '5 minutes') returning id
+                    """, Long.class, fixture.owner(), rows.get(0).get("id"), rows.get(0).get("link_id"));
+            jdbc.update("""
+                    insert into simulation_work(collector_id,attempt_id,result_id,planned_outcome,available_at)
+                    values (?,?,?,'FAILURE',now()+interval '1 minute')
+                    """, fixture.owner(), id, UUID.randomUUID());
+            return id;
+        });
+        var created = confirm(fixture, first, cash);
+        assertThat(created.getStatusCode().value()).isEqualTo(201);
+        var receipt = json.readTree(created.getBody());
+        String payment = receipt.get("id").asText();
+        assertThat(created.getHeaders().getLocation().toString()).isEqualTo(first + "/payments/" + payment);
+        assertThat(receipt.get("amountPaise").isTextual()).isTrue();
+        assertThat(receipt.get("amountPaise").asText()).isEqualTo(amount);
+        assertThat(receipt.get("externalUpiReference").isNull()).isTrue();
+        assertThat(receipt.get("paymentDate").asText()).isEqualTo("2019-01-01");
+        assertThat(receipt.get("recordedBy").asText()).isEqualTo(Long.toString(fixture.owner()));
+        assertThat(receipt.get("replayed").asBoolean()).isFalse();
+        assertThat(jdbc.queryForObject("select status from payment_attempt where id=?", String.class, attempt)).isEqualTo("PENDING");
+        var guest = json.readTree(guest(token, null).getBody());
+        assertThat(guest.get("obligationStatus").asText()).isEqualTo("PAID");
+        assertThat(guest.get("canStartNewAttempt").asBoolean()).isFalse();
+        assertThat(guest.has("externalUpiReference")).isFalse();
+        var replay = confirm(fixture, first, cash);
+        assertThat(replay.getStatusCode().value()).isEqualTo(200);
+        assertThat(json.readTree(replay.getBody()).get("id").asText()).isEqualTo(payment);
+        assertThat(json.readTree(replay.getBody()).get("replayed").asBoolean()).isTrue();
+        problem(confirm(fixture, first, manualCommand(request, "MANUAL_CASH", amount, "2019-01-02", null)), 409, "MANUAL_REQUEST_CONFLICT");
+        problem(confirm(fixture, first, manualCommand(request, "MANUAL_CASH", "1", "2019-01-01", null)), 409, "MANUAL_REQUEST_CONFLICT");
+        problem(confirm(fixture, first, manualCommand(request, "MANUAL_UPI", amount, "2019-01-01", null)), 409, "MANUAL_REQUEST_CONFLICT");
+        problem(confirm(fixture, second, cash), 409, "MANUAL_REQUEST_CONFLICT");
+        problem(confirm(fixture, first, manualCommand(UUID.randomUUID(), "MANUAL_CASH", amount, "2019-01-01", null)), 409, "ALREADY_PAID");
+
+        UUID upiRequest = UUID.randomUUID();
+        var upi = manualCommand(upiRequest, "MANUAL_UPI", amount, "2020-01-01", "  ABC123 　");
+        var upiCreated = confirm(fixture, second, upi);
+        assertThat(upiCreated.getStatusCode().value()).isEqualTo(201);
+        var upiReceipt = json.readTree(upiCreated.getBody());
+        String upiId = upiReceipt.get("id").asText();
+        assertThat(upiReceipt.get("externalUpiReference").asText()).isEqualTo("ABC123");
+        problem(confirm(fixture, third, manualCommand(UUID.randomUUID(), "MANUAL_UPI", amount, "2020-01-01", "ABC123")), 409, "DUPLICATE_UPI_REFERENCE");
+        assertThat(confirm(fixture, third, manualCommand(UUID.randomUUID(), "MANUAL_UPI", amount, "2020-01-01", "abc123")).getStatusCode().value()).isEqualTo(201);
+        jdbc.update("update payment_obligation set cancelled_at=now(),cancelled_by=?,cancellation_reason='Fixture cancellation' where collector_id=? and id=?",
+                fixture.owner(), fixture.owner(), rows.get(4).get("id"));
+        problem(confirm(fixture, fifth, withNewManualIdentity(cash)), 409, "OBLIGATION_CANCELLED");
+        assertReport(fixture, "36028797018963972", "27021597764222979", amount, amount, amount, "75.00");
+
+        // A valid reversed fixture models IMP-013 history without exposing a reversal command.
+        jdbc.update("update payment_record set reversed_at=now(),reversed_by=collector_id,reversal_reason='Fixture correction' where collector_id=? and id=?",
+                fixture.owner(), Long.parseLong(upiId));
+        var reversedReplay = confirm(fixture, second, manualCommand(upiRequest, "MANUAL_UPI", amount, "2020-01-01", "ABC123"));
+        assertThat(reversedReplay.getStatusCode().value()).isEqualTo(200);
+        assertThat(json.readTree(reversedReplay.getBody()).get("status").asText()).isEqualTo("REVERSED");
+        assertThat(json.readTree(reversedReplay.getBody()).get("id").asText()).isEqualTo(upiId);
+        problem(confirm(fixture, second, manualCommand(upiRequest, "MANUAL_UPI", amount, "2020-01-01", "abc123")), 409, "MANUAL_REQUEST_CONFLICT");
+        problem(confirm(fixture, fourth, upi), 409, "MANUAL_REQUEST_CONFLICT");
+        assertThat(confirm(fixture, fourth, withNewManualIdentity(upi)).getStatusCode().value()).isEqualTo(201);
+        assertThat(confirm(fixture, second, manualCommand(UUID.randomUUID(), "MANUAL_UPI", amount, "2020-01-01", null)).getStatusCode().value()).isEqualTo(201);
+        var history = json.readTree(authHttp(second + "/payments?size=1&page=1", get, fixture.session(), null, null).getBody());
+        assertThat(history.get("totalItems").asText()).isEqualTo("2");
+        assertThat(history.get("items").get(0).get("id").asText()).isEqualTo(upiId);
+        var historical = json.readTree(authHttp(second + "/payments/" + upiId, get, fixture.session(), null, null).getBody());
+        assertThat(historical).isEqualTo(history.get("items").get(0));
+        assertThat(historical.get("reversal").get("reason").asText()).isEqualTo("Fixture correction");
+        problem(authHttp(first + "/payments/" + upiId, get, fixture.session(), null, null), 404, "RESOURCE_NOT_FOUND");
+        problem(authHttp(first + "/payments?status=ACTIVE", get, fixture.session(), null, null), 400, "MALFORMED_REQUEST");
+        problem(authHttp(first + "/payments?size=101", get, fixture.session(), null, null), 400, "MALFORMED_REQUEST");
+        problem(authHttp(first + "/payments", get, null, null, null), 401, "AUTHENTICATION_REQUIRED");
+
+        var other = activationFixture(2, amount, "2020-12-15");
+        assertThat(activate(other, "0").getStatusCode().value()).isEqualTo(200);
+        problem(authHttp(first + "/payments", get, other.session(), null, null), 404, "RESOURCE_NOT_FOUND");
+        problem(authHttp(second + "/payments/" + upiId, get, other.session(), null, null), 404, "RESOURCE_NOT_FOUND");
+        problem(confirm(other, second, upi), 404, "RESOURCE_NOT_FOUND");
+        assertThat(confirm(other, debtPath(issuance(other).getFirst()), upi).getStatusCode().value()).isEqualTo(201);
+
+        // A complete simulated-success fixture exercises the historical view's other channel shape.
+        var simulated = issuance(other).get(1);
+        new org.springframework.transaction.support.TransactionTemplate(transactionManager).executeWithoutResult(tx -> {
+            long simulatedAttempt = jdbc.queryForObject("""
+                    insert into payment_attempt(collector_id,obligation_id,initiating_link_id,attempt_number,status,initiated_at,deadline_at,resolved_at)
+                    values (?,?,?,1,'SUCCEEDED',now()-interval '1 minute',now()+interval '4 minutes',now()) returning id
+                    """, Long.class, other.owner(), simulated.get("id"), simulated.get("link_id"));
+            UUID resultIdentity = UUID.randomUUID();
+            jdbc.update("""
+                    insert into simulation_work(collector_id,attempt_id,result_id,planned_outcome,state,available_at,completed_at,claim_count)
+                    values (?,?,?,'SUCCESS','COMPLETED',now()-interval '30 seconds',now(),1)
+                    """, other.owner(), simulatedAttempt, resultIdentity);
+            jdbc.update("""
+                    insert into result_delivery(collector_id,attempt_id,result_id,received_outcome,classification,disposition,received_at,processed_at)
+                    values (?,?,?,'SUCCESS','FIRST','ACCEPTED_SUCCESS',now(),now())
+                    """, other.owner(), simulatedAttempt, resultIdentity);
+            jdbc.update("""
+                    insert into payment_record(collector_id,obligation_id,channel,amount_paise,attempt_id,simulated_reference,recorded_at)
+                    values (?,?,'SIMULATED',?,?,gen_random_uuid(),now())
+                    """, other.owner(), simulated.get("id"), Long.parseLong(amount), simulatedAttempt);
+        });
+        String simulatedPath = debtPath(simulated);
+        var simulatedPayment = json.readTree(authHttp(simulatedPath + "/payments", get, other.session(), null, null).getBody()).get("items").get(0);
+        assertThat(simulatedPayment.get("channel").asText()).isEqualTo("SIMULATED");
+        assertThat(simulatedPayment.get("manualRequestId").isNull()).isTrue();
+        assertThat(simulatedPayment.get("attemptId").isTextual()).isTrue();
+        assertThat(simulatedPayment.get("simulatedReference").isTextual()).isTrue();
+        assertThat(json.readTree(authHttp(simulatedPath + "/payments/" + simulatedPayment.get("id").asText(), get,
+                other.session(), null, null).getBody())).isEqualTo(simulatedPayment);
+        problem(confirm(other, simulatedPath, withNewManualIdentity(upi)), 409, "ALREADY_PAID");
+        assertReport(fixture, "36028797018963972", "36028797018963972", "0", "0", amount, "100.00");
+    }
+
+    private Map<String, Object> withNewManualIdentity(Map<String, Object> original) {
+        var input = new java.util.HashMap<>(original);
+        input.put("manualRequestId", UUID.randomUUID().toString());
+        return input;
+    }
+
+    @Test
+    void manualPaymentRacesAndFreshCollisionTransactions() throws Exception {
+        var fixture = activationFixture(5, "100", "2020-01-01");
+        assertThat(activate(fixture, "0").getStatusCode().value()).isEqualTo(200);
+        var rows = issuance(fixture);
+        String first = debtPath(rows.get(0));
+        var cash = manualCommand(UUID.randomUUID(), "MANUAL_CASH", "100", "2020-01-01", null);
+        var replay = manualRace(fixture, first, cash, first, cash, rows.get(0).get("id"));
+        assertThat(replay.stream().map(response -> response.getStatusCode().value()).toList()).containsExactlyInAnyOrder(201, 200);
+        assertThat(json.readTree(replay.get(0).getBody()).get("id")).isEqualTo(json.readTree(replay.get(1).getBody()).get("id"));
+        String second = debtPath(rows.get(1));
+        var competing = manualRace(fixture, second, withNewManualIdentity(cash), second, withNewManualIdentity(cash), rows.get(1).get("id"));
+        assertRaceConflict(competing, "ALREADY_PAID");
+
+        // Hold a table SHARE lock so both independent commands pass obligation/replay checks
+        // and reach their INSERT before either can commit. The unique indexes decide the winner.
+        var reference = manualCommand(UUID.randomUUID(), "MANUAL_UPI", "100", "2020-01-01", "REF-RACE");
+        var next = authHttp("/api/v1/collections", org.springframework.http.HttpMethod.POST, fixture.session(),
+                Map.of("groupId", fixture.group(), "title", "Second issued cycle", "amountPaise", "100",
+                        "dueDate", "2020-01-01"), origin());
+        assertThat(next.getStatusCode().value()).isEqualTo(201);
+        var nextCycle = new ActivationFixture(fixture.session(), fixture.owner(), fixture.group(), fixture.participants(),
+                json.readTree(next.getBody()).get("id").asText());
+        assertThat(activate(nextCycle, "0").getStatusCode().value()).isEqualTo(200);
+        String third = debtPath(rows.get(2)), fourth = debtPath(issuance(nextCycle).getFirst());
+        var refs = manualRace(fixture, third, reference, fourth, withNewManualIdentity(reference), null);
+        assertRaceConflict(refs, "DUPLICATE_UPI_REFERENCE");
+        String loser = refs.get(0).getStatusCode().value() == 409 ? third : fourth;
+        String fifth = debtPath(rows.get(4));
+        var sameUuidDifferentDebt = withNewManualIdentity(cash);
+        var collisions = manualRace(fixture, loser, sameUuidDifferentDebt, fifth, sameUuidDifferentDebt, null);
+        assertRaceConflict(collisions, "MANUAL_REQUEST_CONFLICT");
+        assertThat(jdbc.queryForObject("select count(*) from payment_record where collector_id=?", Long.class, fixture.owner())).isEqualTo(4L);
+        var get = org.springframework.http.HttpMethod.GET;
+        var report1 = json.readTree(authHttp(fixture.path() + "/reconciliation", get, fixture.session(), null, null).getBody()).get("totals");
+        var report2 = json.readTree(authHttp(nextCycle.path() + "/reconciliation", get, fixture.session(), null, null).getBody()).get("totals");
+        assertThat(report1.get("expectedPaise").asText()).isEqualTo("500");
+        assertThat(report2.get("expectedPaise").asText()).isEqualTo("500");
+        assertThat(report1.get("collectedPaise").asInt() + report2.get("collectedPaise").asInt()).isEqualTo(400);
+        assertThat(report1.get("outstandingPaise").asInt() + report2.get("outstandingPaise").asInt()).isEqualTo(600);
+    }
+
+    private List<org.springframework.http.ResponseEntity<String>> manualRace(ActivationFixture fixture,
+            String first, Map<String, Object> a, String second, Map<String, Object> b, Object lockedObligation) throws Exception {
+        try (var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
+             var gate = source(postgres.getDatabaseName(), MIGRATION, MIGRATION_PASSWORD).getConnection()) {
+            gate.setAutoCommit(false);
+            if (lockedObligation != null) {
+                try (var lock = gate.prepareStatement("select id from payment_obligation where collector_id=? and id=? for update")) {
+                    lock.setLong(1, fixture.owner());
+                    lock.setLong(2, ((Number) lockedObligation).longValue());
+                    lock.executeQuery().close();
+                }
+            } else {
+                try (var lock = gate.createStatement()) { lock.execute("lock table payment_record in share mode"); }
+            }
+            var left = executor.submit(() -> confirm(fixture, first, a));
+            var right = executor.submit(() -> confirm(fixture, second, b));
+            try {
+                String query = lockedObligation != null ? "%payment_obligation%for%update%" : "%insert into payment_record%";
+                long deadline = System.nanoTime() + java.time.Duration.ofSeconds(10).toNanos();
+                int waiting = 0;
+                while (waiting < 2 && System.nanoTime() < deadline) {
+                    waiting = jdbc.queryForObject("""
+                        select count(*) from pg_stat_activity where usename='test_runtime' and wait_event_type='Lock' and query like ?
+                        """, Integer.class, query);
+                    if (waiting < 2) Thread.sleep(20);
+                }
+                assertThat(waiting).isEqualTo(2);
+            } finally { gate.commit(); }
+            return List.of(left.get(30, java.util.concurrent.TimeUnit.SECONDS), right.get(30, java.util.concurrent.TimeUnit.SECONDS));
+        }
+    }
+
+    private void assertRaceConflict(List<org.springframework.http.ResponseEntity<String>> results, String code) throws Exception {
+        assertThat(results.stream().map(response -> response.getStatusCode().value()).toList()).containsExactlyInAnyOrder(201, 409);
+        problem(results.stream().filter(response -> response.getStatusCode().value() == 409).findFirst().orElseThrow(), 409, code);
+    }
+
     private static final String GUEST = "/api/v1/guest/payment-request";
 
     private org.springframework.http.ResponseEntity<String> guest(String credential, BrowserSession session) {

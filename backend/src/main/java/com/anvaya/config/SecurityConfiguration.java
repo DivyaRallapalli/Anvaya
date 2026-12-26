@@ -122,7 +122,9 @@ public class SecurityConfiguration {
                         .requestMatchers(HttpMethod.DELETE, "/api/v1/groups/{g}/members/{p}").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/v1/collections", "/api/v1/collections/{c}", "/api/v1/collections/{c}/preview",
                                 "/api/v1/collections/{c}/obligations", "/api/v1/collections/{c}/reconciliation", "/api/v1/obligations/{o}").authenticated()
-                        .requestMatchers(HttpMethod.GET, "/api/v1/obligations/{o}/payment-link").authenticated()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/obligations/{o}/payment-link",
+                                "/api/v1/obligations/{o}/payments", "/api/v1/obligations/{o}/payments/{p}").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/obligations/{o}/manual-payments").authenticated()
                         .requestMatchers(HttpMethod.POST, "/api/v1/obligations/{o}/payment-links/{l}/revoke",
                                 "/api/v1/obligations/{o}/payment-links/{l}/regenerate").authenticated()
                         .requestMatchers(HttpMethod.POST, "/api/v1/collections", "/api/v1/collections/{c}/activate").authenticated()

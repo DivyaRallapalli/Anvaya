@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { authClient } from './auth';
 import { PaymentLinkPanel } from './PaymentLinkPanel';
+import { ManualPaymentPanel } from './ManualPaymentPanel';
 import type { ActivationResult, Draft, Collection, CollectionPage, Preview, Activated, ObligationPage, ObligationDetail, Reconciliation, Totals } from './collections';
-import { clearActivationRecovery, readActivationRecovery, rememberActivation } from './collections';
+import { clearActivationRecovery, readActivationRecovery, rememberActivation, paymentChannelLabel } from './collections';
 import type { GroupPage } from './groups';
 import type { ParticipantPage } from './participants';
 import { ApiError } from './api';
@@ -284,7 +285,7 @@ export function CollectionDirectory({ client, collectorId }: { client: Client; c
       {activated.replayed && <p>Confirmed previously completed activation.</p>}
       <Button onClick={() => navigate({ kind: "detail", id: activated.collectionId })}>View collection dashboard</Button>
     </Card>}
-    {view.kind === "detail" && detail?.status === "ACTIVATED" && !loading && <ActivatedDashboard key={detail.id} client={client} collection={detail} />}
+    {view.kind === "detail" && detail?.status === "ACTIVATED" && !loading && <ActivatedDashboard key={detail.id} client={client} collection={detail} collectorId={collectorId} />}
     {view.kind === 'detail' && detail?.status === "DRAFT" && preview && !loading && !activated && (editing
       ? <DraftForm client={client} initial={preview} groupId={detail.groupId} saved={saved} cancel={refresh} />
       : <Card title="Collection preview">
@@ -323,7 +324,7 @@ function FinancialTotals({ totals }: { totals: Totals }) {
   </>;
 }
 
-function ActivatedDashboard({ client, collection }: { client: Client; collection: Activated }) {
+function ActivatedDashboard({ client, collection, collectorId }: { client: Client; collection: Activated; collectorId: string }) {
   const [report, setReport] = useState<Reconciliation>();
   const [obligations, setObligations] = useState<ObligationPage>();
   const [detail, setDetail] = useState<ObligationDetail>();
@@ -364,7 +365,7 @@ function ActivatedDashboard({ client, collection }: { client: Client; collection
       {detail.cancellation && <p>Cancelled {detail.cancellation.cancelledAt} · {detail.cancellation.reason}</p>}
       <h3>Active payment</h3>
       {detail.activePayment ? <div>
-        <p>{detail.activePayment.channel} · {formatInr(detail.activePayment.amountPaise)}</p>
+        <p>{paymentChannelLabel(detail.activePayment.channel)} · {formatInr(detail.activePayment.amountPaise)}</p>
         <p>Recorded {detail.activePayment.recordedAt}</p>
         {detail.activePayment.paymentDate && <p>Payment date (IST) {detail.activePayment.paymentDate}</p>}
         {(detail.activePayment.externalUpiReference || detail.activePayment.simulatedReference) && <p>Reference {detail.activePayment.externalUpiReference || detail.activePayment.simulatedReference}</p>}
@@ -374,7 +375,17 @@ function ActivatedDashboard({ client, collection }: { client: Client; collection
         <p>Initiated {detail.latestAttempt.initiatedAt} · Deadline {detail.latestAttempt.deadlineAt}</p>
         {detail.latestAttempt.resolvedAt && <p>Resolved {detail.latestAttempt.resolvedAt} {detail.latestAttempt.failureReason}</p>}
       </div> : <p>No payment attempts.</p>}
-      <PaymentLinkPanel key={detail.id} client={client} obligationId={detail.id}
+      <ManualPaymentPanel key={`manual-${detail.id}`} client={client} detail={detail} collectorId={collectorId}
+        refresh={async (signal) => {
+          const current = await client.getObligation(detail.id, signal);
+          signal.throwIfAborted();
+          if (current.collectionId !== collection.id) throw new Error('Unexpected collection');
+          setDetail(current);
+          const summary = await client.getReconciliation(collection.id, signal);
+          signal.throwIfAborted();
+          setReport(summary);
+        }} />
+      <PaymentLinkPanel key={`link-${detail.id}`} client={client} obligationId={detail.id}
         payable={detail.status === 'OUTSTANDING' || detail.status === 'OVERDUE'} />
     </section> : <>
       {report && <><p>Business date (IST) {report.businessDate}</p><FinancialTotals totals={report.totals} />

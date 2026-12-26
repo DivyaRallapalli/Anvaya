@@ -26,7 +26,8 @@ class ObligationReadService implements ObligationReads {
         where o.collector_id=:owner and c.activated_at is not null
         """;
     private final JdbcClient jdbc;
-    ObligationReadService(JdbcClient jdbc) { this.jdbc = jdbc; }
+    private final PaymentRepository payments;
+    ObligationReadService(JdbcClient jdbc, PaymentRepository payments) { this.jdbc = jdbc; this.payments = payments; }
 
     public AsOf asOf() {
         Instant instant = jdbc.sql("select clock_timestamp()").query((r,n) -> instant(r,1)).single();
@@ -73,13 +74,7 @@ class ObligationReadService implements ObligationReads {
     public Optional<Detail> detail(long owner, long obligation, LocalDate date) {
         return jdbc.sql(FACTS + " and o.id=:id").param("owner",owner).param("id",obligation).param("today",date)
                 .query((r,n) -> obligation(r)).optional().map(item -> {
-                    var payment = jdbc.sql("""
-                        select * from payment_record where collector_id=:owner and obligation_id=:id and reversed_at is null
-                        """).param("owner",owner).param("id",obligation).query((r,n) -> new Payment(
-                        r.getString("id"), item.id(), r.getString("channel"), r.getString("amount_paise"), "INR",
-                        r.getString("attempt_id"), r.getString("simulated_reference"), r.getString("manual_request_id"),
-                        r.getObject("payment_date",LocalDate.class), r.getString("external_upi_reference"),
-                        r.getString("recorded_by"), instant(r,"recorded_at"), "ACTIVE", null)).optional().orElse(null);
+                    var payment = payments.active(owner, obligation).map(PaymentRecord::view).orElse(null);
                     var attempt = jdbc.sql("""
                         select a.*, p.id as accepted_payment_id from payment_attempt a
                         left join payment_record p on p.collector_id=a.collector_id and p.obligation_id=a.obligation_id and p.attempt_id=a.id

@@ -153,7 +153,7 @@
     "id": "confirmManualPayment",
     "method": "POST",
     "path": "/api/v1/obligations/{o}/manual-payments",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "reverseManualPayment",
@@ -165,13 +165,13 @@
     "id": "listPayments",
     "method": "GET",
     "path": "/api/v1/obligations/{o}/payments",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "getPayment",
     "method": "GET",
     "path": "/api/v1/obligations/{o}/payments/{p}",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "listAttempts",

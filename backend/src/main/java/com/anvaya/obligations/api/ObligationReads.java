@@ -14,9 +14,10 @@ public interface ObligationReads {
     record Obligation(String id, String collectionId, String participantId, String participantNameAtIssue,
                       String amountPaise, String currency, LocalDate dueDate, String status, Instant issuedAt,
                       Cancellation cancellation) {}
+    record Reversal(String reversedBy, Instant reversedAt, String reason) {}
     record Payment(String id, String obligationId, String channel, String amountPaise, String currency,
                    String attemptId, String simulatedReference, String manualRequestId, LocalDate paymentDate,
-                   String externalUpiReference, String recordedBy, Instant recordedAt, String status, Object reversal) {}
+                   String externalUpiReference, String recordedBy, Instant recordedAt, String status, Reversal reversal) {}
     record Attempt(String id, String obligationId, int attemptNumber, String status, Instant initiatedAt,
                    Instant deadlineAt, Instant resolvedAt, String failureReason, String acceptedPaymentId) {}
     record Detail(@com.fasterxml.jackson.annotation.JsonUnwrapped Obligation obligation, Payment activePayment, Attempt latestAttempt) {}

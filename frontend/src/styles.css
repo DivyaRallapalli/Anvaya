@@ -97,3 +97,9 @@ progress { width: 100%; }
 .guest-request dl { display: grid; grid-template-columns: minmax(0, 1fr); gap: .35rem; }
 .guest-request dt { font-weight: 600; }
 .guest-request dd { margin: 0 0 .9rem; }
+
+.manual-payment-panel { overflow-wrap: anywhere; }
+.manual-payment-panel fieldset { min-width: 0; border: 0; padding: 0; margin: 0 0 1rem; }
+.manual-payment-panel fieldset legend { font-weight: 600; margin-bottom: .5rem; }
+.manual-payment-panel fieldset label { display: block; margin-bottom: .5rem; }
+.manual-payment-panel input[type="radio"], .manual-payment-panel input[type="checkbox"] { width: auto; min-height: auto; }
