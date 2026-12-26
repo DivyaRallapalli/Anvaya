@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { authClient } from './auth';
-import type { ActivationResult, Draft, DraftPage, Preview } from './collections';
+import type { ActivationResult, Draft, Collection, CollectionPage, Preview, Activated, ObligationPage, ObligationDetail, Reconciliation, Totals } from './collections';
 import { clearActivationRecovery, readActivationRecovery, rememberActivation } from './collections';
 import type { GroupPage } from './groups';
 import type { ParticipantPage } from './participants';
@@ -178,8 +178,8 @@ export function CollectionDirectory({ client, collectorId }: { client: Client; c
   const [recovery] = useState(() => readActivationRecovery(collectorId));
   const [view, setView] = useState<View>({ kind: recovery ? 'recovery' : 'list' });
   const [page, setPage] = useState(0);
-  const [list, setList] = useState<DraftPage>();
-  const [detail, setDetail] = useState<Draft>();
+  const [list, setList] = useState<CollectionPage>();
+  const [detail, setDetail] = useState<Collection>();
   const [preview, setPreview] = useState<Preview>();
   const [editing, setEditing] = useState(false);
   const [loading, setLoading] = useState(!recovery);
@@ -202,7 +202,8 @@ export function CollectionDirectory({ client, collectorId }: { client: Client; c
         const data = await client.listCollections(page, controller.signal);
         if (!controller.signal.aborted) setList(data);
       } else if (view.kind === 'detail') {
-        const [draft, reviewed] = await Promise.all([client.getCollection(view.id, controller.signal), client.previewCollection(view.id, controller.signal)]);
+        const draft = await client.getCollection(view.id, controller.signal);
+        const reviewed = draft.status === "DRAFT" ? await client.previewCollection(view.id, controller.signal) : undefined;
         if (!controller.signal.aborted) { setDetail(draft); setPreview(reviewed); }
       }
     }
@@ -263,8 +264,9 @@ export function CollectionDirectory({ client, collectorId }: { client: Client; c
       <Button onClick={() => navigate({ kind: 'create' })}>Create collection</Button>
       {!loading && list?.items.length === 0 && <EmptyState title="No collections yet">Create a draft using a reusable group.</EmptyState>}
       {list?.items.map(item => <Card key={item.id} title={item.title}>
-        <p>Draft · {item.selectedParticipantCount} participants · {formatInr(item.projectedExpectedPaise)}</p>
-        <Button onClick={() => navigate({ kind: 'detail', id: item.id })}>Review {item.title}</Button>
+        <p>{item.status === "DRAFT" ? "Draft" : "Activated"} · {item.selectedParticipantCount} participants</p>
+        {item.status === "DRAFT" ? <p>{formatInr(item.projectedExpectedPaise)}</p> : <FinancialTotals totals={item.totals} />}
+        <Button onClick={() => navigate({ kind: 'detail', id: item.id })}>{item.status === "DRAFT" ? "Review" : "View"} {item.title}</Button>
       </Card>)}
       {list && <Pager data={list} label="Collection pages" onPage={next => { setLoading(true); setPage(next); }} />}
     </>}
@@ -279,8 +281,10 @@ export function CollectionDirectory({ client, collectorId }: { client: Client; c
       {preview && preview.draftVersion === activated.draftVersion && <p>{preview.title}</p>}
       <p>Issued version {activated.draftVersion}</p>
       {activated.replayed && <p>Confirmed previously completed activation.</p>}
+      <Button onClick={() => navigate({ kind: "detail", id: activated.collectionId })}>View collection dashboard</Button>
     </Card>}
-    {view.kind === 'detail' && detail && preview && !loading && !activated && (editing
+    {view.kind === "detail" && detail?.status === "ACTIVATED" && !loading && <ActivatedDashboard key={detail.id} client={client} collection={detail} />}
+    {view.kind === 'detail' && detail?.status === "DRAFT" && preview && !loading && !activated && (editing
       ? <DraftForm client={client} initial={preview} groupId={detail.groupId} saved={saved} cancel={refresh} />
       : <Card title="Collection preview">
         <h3>{preview.title}</h3>
@@ -304,4 +308,85 @@ export function CollectionDirectory({ client, collectorId }: { client: Client; c
         <Button disabled={confirming || activating || uncertain} onClick={refresh}>Refresh preview</Button>
       </Card>)}
   </section>;
+}
+
+function FinancialTotals({ totals }: { totals: Totals }) {
+  return <>
+    <div className="financial-grid">
+      {([['Expected', totals.expectedPaise], ['Collected', totals.collectedPaise], ['Outstanding', totals.outstandingPaise],
+        ['Overdue', totals.overduePaise], ['Cancelled', totals.cancelledPaise]]).map(([label, amount]) =>
+        <div className="financial-metric" key={label}><span>{label}</span><strong>{formatInr(amount)}</strong></div>)}
+    </div>
+    <p>Completion <strong>{totals.completionPercentDisplay === null ? 'N/A — No active obligations' : totals.completionPercentDisplay + '%'}</strong></p>
+    {totals.completionPercentDisplay !== null && <progress aria-label="Collection completion" max="100" value={totals.completionPercentDisplay} />}
+  </>;
+}
+
+function ActivatedDashboard({ client, collection }: { client: Client; collection: Activated }) {
+  const [report, setReport] = useState<Reconciliation>();
+  const [obligations, setObligations] = useState<ObligationPage>();
+  const [detail, setDetail] = useState<ObligationDetail>();
+  const [selected, setSelected] = useState<string>();
+  const [page, setPage] = useState(0);
+  const [status, setStatus] = useState('');
+  const [retry, setRetry] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    const controller = new AbortController();
+    async function load() {
+      if (selected) {
+        const data = await client.getObligation(selected, controller.signal);
+        if (data.collectionId !== collection.id) throw new Error('Unexpected collection');
+        if (!controller.signal.aborted) setDetail(data);
+      } else {
+        const [summary, items] = await Promise.all([client.getReconciliation(collection.id, controller.signal),
+          client.listObligations(collection.id, page, status, controller.signal)]);
+        if (!controller.signal.aborted) { setReport(summary); setObligations(items); }
+      }
+    }
+    void load().catch(failure => { if (!controller.signal.aborted) setError(message(failure)); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [client, collection.id, page, status, selected, retry]);
+  function reload() { setLoading(true); setError(''); }
+  return <Card title={collection.title}>
+    <p>Activated · Due date (IST) {collection.dueDate} · {collection.selectedParticipantCount} obligations issued</p>
+    {selected && <Button onClick={() => { reload(); setSelected(undefined); setDetail(undefined); }}>Back to obligations</Button>}
+    {error && <ErrorState>{error} <Button onClick={() => { reload(); setRetry(value => value + 1); }}>Retry</Button></ErrorState>}
+    {loading && <Loading>Loading financial details…</Loading>}
+    {!loading && !error && (selected ? detail && <section>
+      <h3>{detail.participantNameAtIssue}</h3>
+      <p>Obligation {detail.id} · {detail.status}</p>
+      <p>Amount {formatInr(detail.amountPaise)} · Due date (IST) {detail.dueDate}</p>
+      <p>Issued {detail.issuedAt}</p>
+      {detail.cancellation && <p>Cancelled {detail.cancellation.cancelledAt} · {detail.cancellation.reason}</p>}
+      <h3>Active payment</h3>
+      {detail.activePayment ? <div>
+        <p>{detail.activePayment.channel} · {formatInr(detail.activePayment.amountPaise)}</p>
+        <p>Recorded {detail.activePayment.recordedAt}</p>
+        {detail.activePayment.paymentDate && <p>Payment date (IST) {detail.activePayment.paymentDate}</p>}
+        {(detail.activePayment.externalUpiReference || detail.activePayment.simulatedReference) && <p>Reference {detail.activePayment.externalUpiReference || detail.activePayment.simulatedReference}</p>}
+      </div> : <p>No active payment.</p>}
+      <h3>Latest attempt</h3>
+      {detail.latestAttempt ? <div><p>Attempt {detail.latestAttempt.attemptNumber} · {detail.latestAttempt.status}</p>
+        <p>Initiated {detail.latestAttempt.initiatedAt} · Deadline {detail.latestAttempt.deadlineAt}</p>
+        {detail.latestAttempt.resolvedAt && <p>Resolved {detail.latestAttempt.resolvedAt} {detail.latestAttempt.failureReason}</p>}
+      </div> : <p>No payment attempts.</p>}
+    </section> : <>
+      {report && <><p>Business date (IST) {report.businessDate}</p><FinancialTotals totals={report.totals} />
+        <p>{report.obligationCounts.paid} paid · {report.obligationCounts.outstanding} outstanding · {report.obligationCounts.overdue} overdue · {report.obligationCounts.cancelled} cancelled</p></>}
+      <div className="field"><label htmlFor="obligation-filter">Obligation status</label>
+        <select id="obligation-filter" value={status} onChange={event => { reload(); setStatus(event.target.value); setPage(0); }}>
+          <option value="">All statuses</option>{['PAID','OUTSTANDING','OVERDUE','CANCELLED'].map(value => <option key={value} value={value}>{value}</option>)}
+        </select>
+      </div>
+      {obligations?.items.length === 0 && <p>No obligations match this filter.</p>}
+      {obligations?.items.map(item => <div className="obligation-row" key={item.id}>
+        <div><strong>{item.participantNameAtIssue}</strong><p>{item.status} · {formatInr(item.amountPaise)}</p></div>
+        <Button onClick={() => { reload(); setSelected(item.id); }}>View {item.participantNameAtIssue}</Button>
+      </div>)}
+      {obligations && <Pager data={obligations} label="Obligation pages" onPage={next => { reload(); setPage(next); }} />}
+    </>)}
+  </Card>;
 }

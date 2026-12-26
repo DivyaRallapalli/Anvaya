@@ -61,7 +61,7 @@ class CollectionController {
         var pagination = ApiValues.Pagination.fromQuery(request.getParameterMap(), Set.of("status"));
         String status = request.getParameter("status");
         if (status != null && !Set.of("DRAFT", "ACTIVATED").contains(status)) throw ApiInputException.malformed();
-        return collections.list(owner(), pagination.page(), pagination.size(), "ACTIVATED".equals(status));
+        return collections.list(owner(), pagination.page(), pagination.size(), status);
     }
 
     @GetMapping("/{c}")

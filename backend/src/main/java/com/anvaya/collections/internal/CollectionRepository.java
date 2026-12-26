@@ -13,5 +13,6 @@ interface CollectionRepository extends JpaRepository<CollectionCycle, Long> {
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select c from CollectionCycle c where c.collectorId = :owner and c.id = :id")
     Optional<CollectionCycle> lockOwned(long owner, long id);
-    Page<CollectionCycle> findByCollectorIdAndActivatedAtIsNullOrderByCreatedAtDescIdDesc(long owner, Pageable pageable);
+    @Query("select c from CollectionCycle c where c.collectorId=:owner and (:status is null or (:status='DRAFT' and c.activatedAt is null) or (:status='ACTIVATED' and c.activatedAt is not null)) order by c.createdAt desc, c.id desc")
+    Page<CollectionCycle> list(long owner, String status, Pageable pageable);
 }

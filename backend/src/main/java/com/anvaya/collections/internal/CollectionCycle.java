@@ -56,8 +56,11 @@ class CollectionCycle {
         updatedAt = now;
     }
     CollectionAccess.Collection dto(int count) {
+        return dto(count, null);
+    }
+    CollectionAccess.Collection dto(int count, com.anvaya.obligations.api.ObligationReads.Totals totals) {
         return new CollectionAccess.Collection(id.toString(), Long.toString(groupId), title,
-                Long.toString(amountPaise), dueDate, "INR", "DRAFT", Long.toString(draftVersion),
-                createdAt, updatedAt, null, count, BigInteger.valueOf(amountPaise).multiply(BigInteger.valueOf(count)).toString(), null);
+                Long.toString(amountPaise), dueDate, "INR", activated() ? "ACTIVATED" : "DRAFT", Long.toString(draftVersion),
+                createdAt, updatedAt, activatedAt, count, activated() ? null : BigInteger.valueOf(amountPaise).multiply(BigInteger.valueOf(count)).toString(), totals);
     }
 }

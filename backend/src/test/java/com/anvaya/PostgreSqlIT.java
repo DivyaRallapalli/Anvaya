@@ -31,7 +31,7 @@ import static org.assertj.core.api.Assertions.catchThrowableOfType;
 @Testcontainers
 @ActiveProfiles("test")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
-        "anvaya.security.register-ip-limit=20", "anvaya.security.auth-ip-limit=120"
+        "anvaya.security.register-ip-limit=30", "anvaya.security.auth-ip-limit=120"
 })
 @org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc
 class PostgreSqlIT {
@@ -313,6 +313,10 @@ class PostgreSqlIT {
     }
 
     private ActivationFixture activationFixture(int count) throws Exception {
+        return activationFixture(count, "9007199254740993", "2020-12-15");
+    }
+
+    private ActivationFixture activationFixture(int count, String amount, String date) throws Exception {
         var session = participantCollector();
         var post = org.springframework.http.HttpMethod.POST;
         var put = org.springframework.http.HttpMethod.PUT;
@@ -329,7 +333,7 @@ class PostgreSqlIT {
                     .getStatusCode().value()).isEqualTo(201);
         }
         var created = authHttp("/api/v1/collections", post, session, Map.of("groupId", group, "title", "Issued cycle",
-                "amountPaise", "9007199254740993", "dueDate", "2020-12-15"), origin());
+                "amountPaise", amount, "dueDate", date), origin());
         assertThat(created.getStatusCode().value()).isEqualTo(201);
         return new ActivationFixture(session, owner, group, participants, json.readTree(created.getBody()).get("id").asText());
     }
@@ -375,6 +379,140 @@ class PostgreSqlIT {
             lock.setLong(2, Long.parseLong(fixture.group()));
             lock.executeQuery().close();
         }
+    }
+
+    @Test
+    void db034ReconciliationAndObligationReadContracts() throws Exception {
+        var fixture = activationFixture(10, "50000", "2020-12-15");
+        var get = org.springframework.http.HttpMethod.GET;
+        var reportPath = fixture.path() + "/reconciliation";
+        var listPath = fixture.path() + "/obligations";
+        problem(authHttp(reportPath, get, fixture.session(), null, null), 409, "COLLECTION_NOT_ACTIVATED");
+        problem(authHttp(listPath, get, fixture.session(), null, null), 409, "COLLECTION_NOT_ACTIVATED");
+        assertThat(activate(fixture, "0").getStatusCode().value()).isEqualTo(200);
+        var rows = issuance(fixture);
+        assertReport(fixture, "500000", "0", "500000", "500000", "0", "0.00");
+        for (int i = 0; i < 6; i++) {
+            jdbc.update("""
+                insert into payment_record(collector_id,obligation_id,channel,amount_paise,manual_request_id,payment_date,recorded_by,recorded_at)
+                values (?,?,'MANUAL_CASH',50000,?,(now() at time zone 'Asia/Kolkata')::date,?,now())
+                """, fixture.owner(), rows.get(i).get("id"), UUID.randomUUID(), fixture.owner());
+        }
+        assertReport(fixture, "500000", "300000", "200000", "200000", "0", "60.00");
+        var paid = json.readTree(authHttp(listPath + "?status=PAID&size=2&page=1", get, fixture.session(), null, null).getBody());
+        assertThat(paid.get("totalItems").asText()).isEqualTo("6");
+        assertThat(paid.get("items").size()).isEqualTo(2);
+        String detailPath = "/api/v1/obligations/" + rows.getFirst().get("id");
+        var detail = json.readTree(authHttp(detailPath, get, fixture.session(), null, null).getBody());
+        assertThat(detail.get("status").asText()).isEqualTo("PAID");
+        assertThat(detail.get("activePayment").get("amountPaise").asText()).isEqualTo("50000");
+        assertThat(detail.get("participantNameAtIssue").asText()).isEqualTo("Member 0");
+        assertThat(detail.get("latestAttempt").isNull()).isTrue();
+        var other = participantCollector();
+        for (String path : List.of(reportPath, listPath, detailPath, fixture.path()))
+            problem(authHttp(path, get, other, null, null), 404, "RESOURCE_NOT_FOUND");
+        problem(authHttp(listPath + "?status=UNKNOWN", get, fixture.session(), null, null), 400, "MALFORMED_REQUEST");
+        assertThat(json.readTree(authHttp(listPath + "?status=OUTSTANDING", get, fixture.session(), null, null).getBody())
+            .get("totalItems").asText()).isEqualTo("0");
+        jdbc.update("update payment_obligation set cancelled_at=now(),cancelled_by=?,cancellation_reason='Fictional cancellation' where collector_id=? and id=?",
+            fixture.owner(), fixture.owner(), rows.get(9).get("id"));
+        assertReport(fixture, "450000", "300000", "150000", "150000", "50000", "66.67");
+        jdbc.update("update payment_record set reversed_at=now(),reversed_by=?,reversal_reason='Fictional correction' where collector_id=? and obligation_id=?",
+            fixture.owner(), fixture.owner(), rows.getFirst().get("id"));
+        assertReport(fixture, "450000", "250000", "200000", "200000", "50000", "55.56");
+        var reversed = json.readTree(authHttp(detailPath, get, fixture.session(), null, null).getBody());
+        assertThat(reversed.get("status").asText()).isEqualTo("OVERDUE");
+        assertThat(reversed.get("activePayment").isNull()).isTrue();
+        jdbc.update("update payment_record set reversed_at=now(),reversed_by=?,reversal_reason='Fictional correction' where collector_id=? and reversed_at is null", fixture.owner(), fixture.owner());
+        jdbc.update("update payment_obligation set cancelled_at=now(),cancelled_by=?,cancellation_reason='Fictional cancellation' where collector_id=? and cancelled_at is null", fixture.owner(), fixture.owner());
+        assertReport(fixture, "0", "0", "0", "0", "500000", null);
+        var cancelled = json.readTree(authHttp(listPath + "?status=CANCELLED", get, fixture.session(), null, null).getBody());
+        assertThat(cancelled.get("totalItems").asText()).isEqualTo("10");
+        assertThat(cancelled.get("items").get(0).get("cancellation").get("reason").asText()).isEqualTo("Fictional cancellation");
+    }
+
+    private void assertReport(ActivationFixture fixture, String expected, String collected, String outstanding,
+                              String overdue, String cancelled, String completion) throws Exception {
+        var get = org.springframework.http.HttpMethod.GET;
+        var response = authHttp(fixture.path() + "/reconciliation", get, fixture.session(), null, null);
+        assertThat(response.getStatusCode().value()).isEqualTo(200);
+        var totals = json.readTree(response.getBody()).get("totals");
+        assertThat(totals.get("expectedPaise").asText()).isEqualTo(expected);
+        assertThat(totals.get("collectedPaise").asText()).isEqualTo(collected);
+        assertThat(totals.get("outstandingPaise").asText()).isEqualTo(outstanding);
+        assertThat(totals.get("overduePaise").asText()).isEqualTo(overdue);
+        assertThat(totals.get("cancelledPaise").asText()).isEqualTo(cancelled);
+        if (completion == null) assertThat(totals.get("completionPercentDisplay").isNull()).isTrue();
+        else assertThat(totals.get("completionPercentDisplay").asText()).isEqualTo(completion);
+        assertThat(json.readTree(authHttp(fixture.path(), get, fixture.session(), null, null).getBody()).get("totals")).isEqualTo(totals);
+        var page = json.readTree(authHttp("/api/v1/collections?status=ACTIVATED", get, fixture.session(), null, null).getBody());
+        assertThat(page.get("items").get(0).get("totals")).isEqualTo(totals);
+    }
+
+    @Autowired com.anvaya.obligations.api.ObligationReads obligationReads;
+    @Autowired org.springframework.transaction.PlatformTransactionManager transactionManager;
+
+    @Test
+    void db035And036RepeatableReadAndDueDateBoundary() throws Exception {
+        var fixture = activationFixture(2, "50000", "2026-12-26");
+        assertThat(activate(fixture, "0").getStatusCode().value()).isEqualTo(200);
+        long cycle = Long.parseLong(fixture.cycle());
+        var beforeMidnight = java.time.Instant.parse("2026-12-26T18:29:59.999999Z");
+        var zone = java.time.ZoneId.of("Asia/Kolkata");
+        var dueDay = beforeMidnight.atZone(zone).toLocalDate();
+        var followingDay = beforeMidnight.plusNanos(1000).atZone(zone).toLocalDate();
+        assertThat(obligationReads.list(fixture.owner(), cycle, 0, 25, "OUTSTANDING", dueDay).totalItems()).isEqualTo("2");
+        assertThat(obligationReads.list(fixture.owner(), cycle, 0, 25, "OVERDUE", followingDay).totalItems()).isEqualTo("2");
+
+        var rows = issuance(fixture);
+        var row = rows.getFirst();
+        var pending = rows.getLast();
+        var write = new org.springframework.transaction.support.TransactionTemplate(transactionManager);
+        write.executeWithoutResult(transaction -> {
+            Long attempt = jdbc.queryForObject("""
+                insert into payment_attempt(collector_id,obligation_id,initiating_link_id,attempt_number,initiated_at,deadline_at)
+                values (?,?,?,1,now(),now()+interval '5 minutes') returning id
+                """, Long.class, fixture.owner(), pending.get("id"), pending.get("link_id"));
+            jdbc.update("""
+                insert into simulation_work(collector_id,attempt_id,result_id,planned_outcome,available_at)
+                values (?,?,?,'FAILURE',now()+interval '1 minute')
+                """, fixture.owner(), attempt, UUID.randomUUID());
+        });
+        var pendingDetail = obligationReads.detail(fixture.owner(), ((Number) pending.get("id")).longValue(), dueDay).orElseThrow();
+        assertThat(pendingDetail.obligation().status()).isEqualTo("OUTSTANDING");
+        assertThat(pendingDetail.latestAttempt().status()).isEqualTo("PENDING");
+        assertThat(pendingDetail.activePayment()).isNull();
+        var tx = new org.springframework.transaction.support.TransactionTemplate(transactionManager);
+        tx.setReadOnly(true);
+        tx.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        try (var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            tx.executeWithoutResult(transaction -> {
+                var before = obligationReads.summary(fixture.owner(), cycle, followingDay);
+                assertThat(before.totals().outstandingPaise()).isEqualTo("100000");
+                try {
+                    executor.submit(() -> jdbc.update("""
+                        insert into payment_record(collector_id,obligation_id,channel,amount_paise,manual_request_id,payment_date,recorded_by,recorded_at)
+                        values (?,?,'MANUAL_CASH',50000,?,(now() at time zone 'Asia/Kolkata')::date,?,now())
+                        """, fixture.owner(), row.get("id"), UUID.randomUUID(), fixture.owner())).get(10, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (Exception failure) {
+                    throw new AssertionError("Concurrent fixture write failed", failure);
+                }
+                assertThat(obligationReads.summary(fixture.owner(), cycle, followingDay)).isEqualTo(before);
+                assertThat(obligationReads.list(fixture.owner(), cycle, 0, 25, "OVERDUE", followingDay).totalItems()).isEqualTo("2");
+            });
+        }
+        var after = obligationReads.summary(fixture.owner(), cycle, followingDay);
+        assertThat(after.totals().collectedPaise()).isEqualTo("50000");
+        assertThat(after.totals().outstandingPaise()).isEqualTo("50000");
+        assertThat(after.totals().overduePaise()).isEqualTo("50000");
+        assertThat(after.counts().paid()).isEqualTo(1);
+    }
+
+    @Test
+    void db038ActivatedAggregateBeyondBigint() throws Exception {
+        var fixture = activationFixture(2, Long.toString(Long.MAX_VALUE), "2020-12-15");
+        assertThat(activate(fixture, "0").getStatusCode().value()).isEqualTo(200);
+        assertReport(fixture, "18446744073709551614", "0", "18446744073709551614", "18446744073709551614", "0", "0.00");
     }
 
     @Test
@@ -828,8 +966,9 @@ class PostgreSqlIT {
         var throttled = authHttp("sign-in", post, session, Map.of("email", email, "password", "invalid"), origin());
         problem(throttled, 429, "RATE_LIMIT_EXCEEDED");
         assertThat(Long.parseLong(throttled.getHeaders().getFirst("Retry-After"))).isBetween(1L, 900L);
-        // Isolated IP fixture; arbitrary forwarded headers must not create new buckets.
-        for (int i = 0; i < 20; i++) {
+        // Isolated IP fixture; exhaust the configured 30-request integration-test registration budget.
+        // Arbitrary forwarded headers must not create new buckets.
+        for (int i = 0; i < 30; i++) {
             mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(AUTH + "register")
                     .with(request -> { request.setRemoteAddr("192.0.2.41"); return request; })
                     .header("Origin", "http://localhost").header("X-Forwarded-For", "198.51.100." + i))

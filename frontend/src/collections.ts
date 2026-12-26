@@ -105,3 +105,83 @@ export function rememberActivation(collectorId: string, command: ReviewedActivat
 export function clearActivationRecovery() {
   try { sessionStorage.removeItem(activationRecoveryKey); } catch { /* Storage may be disabled. */ }
 }
+
+export interface Totals {
+  expectedPaise: string; collectedPaise: string; outstandingPaise: string; overduePaise: string;
+  cancelledPaise: string; completionPercentDisplay: string | null;
+}
+export interface Activated extends Omit<Draft, 'projectedExpectedPaise'> {
+  status: 'ACTIVATED'; activatedAt: string; totals: Totals;
+}
+export type Collection = (Draft & { status: 'DRAFT' }) | Activated;
+export interface CollectionPage { items: Collection[]; page: number; size: number; totalItems: string }
+export type ObligationStatus = 'PAID' | 'OUTSTANDING' | 'OVERDUE' | 'CANCELLED';
+export interface Cancellation { cancelledAt: string; cancelledBy: string; reason: string }
+export interface Obligation {
+  id: string; collectionId: string; participantId: string; participantNameAtIssue: string;
+  amountPaise: string; dueDate: string; issuedAt: string; status: ObligationStatus; cancellation: Cancellation | null;
+}
+export interface ObligationPage { items: Obligation[]; page: number; size: number; totalItems: string }
+export interface ObligationDetail extends Obligation {
+  activePayment: { channel: string; amountPaise: string; recordedAt: string; paymentDate: string | null; externalUpiReference: string | null; simulatedReference: string | null } | null;
+  latestAttempt: { status: string; attemptNumber: number; initiatedAt: string; deadlineAt: string; resolvedAt: string | null; failureReason: string | null } | null;
+}
+export interface Reconciliation { collectionId: string; businessDate: string; asOf: string; totals: Totals;
+  obligationCounts: Record<Lowercase<ObligationStatus>, number> }
+function totals(value: unknown): Totals {
+  const data = record(value);
+  const completion = data.completionPercentDisplay;
+  if (completion !== null && (typeof completion !== 'string' || !/^(?:[0-9]|[1-9][0-9])\.[0-9]{2}$|^100\.00$/u.test(completion))) throw new Error('Invalid completion');
+  return { expectedPaise: aggregate(data.expectedPaise), collectedPaise: aggregate(data.collectedPaise),
+    outstandingPaise: aggregate(data.outstandingPaise), overduePaise: aggregate(data.overduePaise),
+    cancelledPaise: aggregate(data.cancelledPaise), completionPercentDisplay: completion };
+}
+export function collection(value: unknown): Collection {
+  const data = record(value);
+  if (data.status === 'DRAFT') return { ...draft(value), status: 'DRAFT' };
+  if (data.status !== 'ACTIVATED' || data.projectedExpectedPaise !== null) throw new Error('Invalid collection');
+  return { ...terms(data), status: 'ACTIVATED', id: integer(data.id), groupId: integer(data.groupId),
+    draftVersion: integer(data.draftVersion, false), selectedParticipantCount: count(data.selectedParticipantCount),
+    createdAt: utcInstant(data.createdAt), updatedAt: utcInstant(data.updatedAt), activatedAt: utcInstant(data.activatedAt),
+    totals: totals(data.totals) };
+}
+function pageOf<T>(value: unknown, decode: (value: unknown) => T) {
+  const data = record(value);
+  const size = count(data.size, 100);
+  if (!Array.isArray(data.items) || size === 0 || data.items.length > size) throw new Error('Invalid page');
+  return { items: data.items.map(decode), page: count(data.page, 2147483647), size, totalItems: aggregate(data.totalItems) };
+}
+export const collectionPage = (value: unknown): CollectionPage => pageOf(value, collection);
+function obligation(value: unknown): Obligation {
+  const data = record(value);
+  const status = data.status;
+  if (status !== 'PAID' && status !== 'OUTSTANDING' && status !== 'OVERDUE' && status !== 'CANCELLED') throw new Error('Invalid status');
+  if (data.currency !== 'INR') throw new Error('Invalid currency');
+  const cancelled = data.cancellation === null ? null : record(data.cancellation);
+  return { id: integer(data.id), collectionId: integer(data.collectionId), participantId: integer(data.participantId),
+    participantNameAtIssue: string(data.participantNameAtIssue), amountPaise: integer(data.amountPaise), dueDate: istDate(data.dueDate),
+    issuedAt: utcInstant(data.issuedAt), status, cancellation: cancelled && { cancelledAt: utcInstant(cancelled.cancelledAt),
+      cancelledBy: integer(cancelled.cancelledBy), reason: string(cancelled.reason) } };
+}
+export const obligationPage = (value: unknown): ObligationPage => pageOf(value, obligation);
+const nullableString = (value: unknown) => value === null ? null : string(value);
+export function obligationDetail(value: unknown): ObligationDetail {
+  const data = record(value);
+  const payment = data.activePayment === null ? null : record(data.activePayment);
+  const attempt = data.latestAttempt === null ? null : record(data.latestAttempt);
+  return { ...obligation(value), activePayment: payment && { channel: string(payment.channel),
+    amountPaise: integer(payment.amountPaise), recordedAt: utcInstant(payment.recordedAt),
+    paymentDate: payment.paymentDate === null ? null : istDate(payment.paymentDate),
+    externalUpiReference: nullableString(payment.externalUpiReference), simulatedReference: nullableString(payment.simulatedReference) },
+    latestAttempt: attempt && { status: string(attempt.status), attemptNumber: count(attempt.attemptNumber, 2147483647),
+      initiatedAt: utcInstant(attempt.initiatedAt), deadlineAt: utcInstant(attempt.deadlineAt),
+      resolvedAt: attempt.resolvedAt === null ? null : utcInstant(attempt.resolvedAt), failureReason: nullableString(attempt.failureReason) } };
+}
+export function reconciliation(value: unknown): Reconciliation {
+  const data = record(value);
+  const counts = record(data.obligationCounts);
+  if (data.currency !== 'INR') throw new Error('Invalid currency');
+  return { collectionId: integer(data.collectionId), businessDate: istDate(data.businessDate), asOf: utcInstant(data.asOf),
+    totals: totals(data.totals), obligationCounts: { paid: count(counts.paid), overdue: count(counts.overdue),
+      outstanding: count(counts.outstanding), cancelled: count(counts.cancelled) } };
+}

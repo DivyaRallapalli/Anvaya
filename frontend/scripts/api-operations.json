@@ -99,8 +99,7 @@
     "id": "listCollections",
     "method": "GET",
     "path": "/api/v1/collections",
-    "implemented": true,
-    "coverage": "draft-only"
+    "implemented": true
   },
   {
     "id": "editDraft",
@@ -124,20 +123,19 @@
     "id": "getCollection",
     "method": "GET",
     "path": "/api/v1/collections/{c}",
-    "implemented": true,
-    "coverage": "draft-only"
+    "implemented": true
   },
   {
     "id": "listObligations",
     "method": "GET",
     "path": "/api/v1/collections/{c}/obligations",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "getObligation",
     "method": "GET",
     "path": "/api/v1/obligations/{o}",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "cancelObligation",
@@ -149,7 +147,7 @@
     "id": "getReconciliation",
     "method": "GET",
     "path": "/api/v1/collections/{c}/reconciliation",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "confirmManualPayment",

@@ -86,3 +86,9 @@ nav button[aria-pressed="false"] { background: var(--surface); color: var(--acce
   font-weight: 600;
   margin-bottom: 0.5rem;
 }
+
+.financial-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .75rem; }
+.financial-metric { padding: .75rem; border: 1px solid #cbd5d1; border-radius: .5rem; overflow-wrap: anywhere; }
+.financial-metric span, .financial-metric strong { display: block; }
+.obligation-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; padding: .75rem 0; border-bottom: 1px solid #cbd5d1; }
+progress { width: 100%; }

@@ -1,4 +1,4 @@
-import { activationResult, draft, draftPage, preview } from './collections';
+import { activationResult, draft, collection, collectionPage, preview, obligationPage, obligationDetail, reconciliation } from './collections';
 import type { Terms } from './collections';
 import { group, groupPage, membership } from './groups';
 import { participant, participantPage } from './participants';
@@ -52,9 +52,15 @@ export function authClient(onSessionExpired: () => void) {
   }
   return {
     listCollections: (page: number, signal?: AbortSignal) =>
-      request(`/api/v1/collections?status=DRAFT&page=${page}&size=25`, { decode: draftPage, signal }),
+      request(`/api/v1/collections?page=${page}&size=25`, { decode: collectionPage, signal }),
     getCollection: (id: string, signal?: AbortSignal) =>
-      request(`/api/v1/collections/${id}`, { decode: draft, signal }),
+      request(`/api/v1/collections/${id}`, { decode: collection, signal }),
+    getReconciliation: (id: string, signal?: AbortSignal) =>
+      request(`/api/v1/collections/${id}/reconciliation`, { decode: reconciliation, signal }),
+    listObligations: (id: string, page: number, status: string, signal?: AbortSignal) =>
+      request(`/api/v1/collections/${id}/obligations?page=${page}&size=25${status ? `&status=${status}` : ""}`, { decode: obligationPage, signal }),
+    getObligation: (id: string, signal?: AbortSignal) =>
+      request(`/api/v1/obligations/${id}`, { decode: obligationDetail, signal }),
     previewCollection: (id: string, signal?: AbortSignal) =>
       request(`/api/v1/collections/${id}/preview`, { decode: preview, signal }),
     createCollection: (input: Terms & { groupId: string; participantIds?: string[] }, signal?: AbortSignal) =>

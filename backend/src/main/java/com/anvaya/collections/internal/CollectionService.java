@@ -22,14 +22,16 @@ class CollectionService implements CollectionAccess {
 
     private final ObligationIssuance obligations;
     private final LinkAccess links;
+    private final com.anvaya.obligations.api.ObligationReads reads;
 
     CollectionService(CollectionRepository cycles, SelectionRepository selections, GroupAccess groups,
-                      ObligationIssuance obligations, LinkAccess links) {
+                      ObligationIssuance obligations, LinkAccess links, com.anvaya.obligations.api.ObligationReads reads) {
         this.cycles = cycles;
         this.selections = selections;
         this.groups = groups;
         this.obligations = obligations;
         this.links = links;
+        this.reads = reads;
     }
 
     @Override
@@ -70,16 +72,21 @@ class CollectionService implements CollectionAccess {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Collection get(long owner, long id) {
         var cycle = owned(owner, id);
-        if (cycle.activated()) throw new Rejection(RESOURCE_NOT_FOUND);
-        return dto(owner, cycle);
+        return dto(owner, cycle, reads.asOf().date());
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public void requireActivated(long owner, long id) {
+        if (!owned(owner, id).activated()) throw new Rejection(COLLECTION_NOT_ACTIVATED);
     }
 
     @Override
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public Page list(long owner, int page, int size, boolean activated) {
-        if (activated) return new Page(List.of(), page, size, "0");
-        var result = cycles.findByCollectorIdAndActivatedAtIsNullOrderByCreatedAtDescIdDesc(owner, PageRequest.of(page, size));
-        return new Page(result.map(cycle -> dto(owner, cycle)).getContent(), page, size, Long.toString(result.getTotalElements()));
+    public Page list(long owner, int page, int size, String status) {
+        var date = reads.asOf().date();
+        var result = cycles.list(owner, status, PageRequest.of(page, size));
+        return new Page(result.map(cycle -> dto(owner, cycle, date)).getContent(), page, size, Long.toString(result.getTotalElements()));
     }
 
     @Override
@@ -187,8 +194,9 @@ class CollectionService implements CollectionAccess {
     private void requireDraft(CollectionCycle cycle) {
         if (cycle.activated()) throw new Rejection(COLLECTION_ACTIVATED);
     }
-    private Collection dto(long owner, CollectionCycle cycle) {
-        return cycle.dto(Math.toIntExact(selections.countByIdCollectorIdAndIdCycleId(owner, cycle.id())));
+    private Collection dto(long owner, CollectionCycle cycle, java.time.LocalDate date) {
+        return cycle.dto(Math.toIntExact(selections.countByIdCollectorIdAndIdCycleId(owner, cycle.id())),
+                cycle.activated() ? reads.summary(owner, cycle.id(), date).totals() : null);
     }
     private static Instant now() { return Instant.now().truncatedTo(ChronoUnit.MICROS); }
 }

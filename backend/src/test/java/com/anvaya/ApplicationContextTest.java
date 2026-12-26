@@ -32,6 +32,8 @@ class ApplicationContextTest {
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     org.springframework.jdbc.core.JdbcTemplate jdbc;
     @org.springframework.test.context.bean.override.mockito.MockitoBean
+    org.springframework.jdbc.core.simple.JdbcClient jdbcClient;
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
     org.springframework.transaction.PlatformTransactionManager transactions;
 
     @Autowired
