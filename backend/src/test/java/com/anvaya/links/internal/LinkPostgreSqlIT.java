@@ -58,6 +58,7 @@ class LinkPostgreSqlIT {
         TestLinkKeys.configure(registry);
     }
 
+    @Autowired com.anvaya.security.RateLimits limits;
     @Autowired LinkAccess links;
     @Autowired LinkService service;
     @Autowired JdbcTemplate jdbc;
@@ -94,6 +95,28 @@ class LinkPostgreSqlIT {
     private Scope issue(Debt debt) {
         return new Scope(debt.owner(), debt.obligation(),
                 links.retryIssuance(() -> links.issueInitial(debt.owner(), debt.obligation())));
+    }
+
+    @Test
+    void replacementRollbackKeepsPriorCredential(CapturedOutput output) {
+        Debt debt = debt();
+        Scope scope = issue(debt);
+        String original = links.recoverShareUrl(scope);
+        var exhausted = new LinkService(new LinkRepository(jdbc), obligations,
+                new LinkCrypto(TestLinkKeys.ring("current"), new SecureRandom(), 1),
+                new LinkConfiguration.LinkOrigin("https://example.invalid", false), transactions,
+                limits, 5, java.time.Duration.ofMinutes(1));
+        // One encryption consumes the budget; the next replacement fails after revoking the current row.
+        var replacement = exhausted.regenerate(scope);
+        Scope latest = new Scope(debt.owner(), debt.obligation(), Long.parseLong(replacement.id()));
+        assertEquals(LinkAccess.Reason.LINK_CREDENTIAL_UNAVAILABLE,
+                assertThrows(LinkAccess.Rejection.class, () -> exhausted.regenerate(latest)).reason());
+        assertEquals(2, count(debt));
+        assertTrue(replacement.shareUrl().equals(links.recoverShareUrl(latest)));
+        assertTrue(links.matches(latest, java.net.URI.create(replacement.shareUrl()).getFragment()));
+        assertFalse(links.matches(scope, java.net.URI.create(original).getFragment()));
+        assertFalse(output.getAll().contains(java.net.URI.create(original).getFragment()));
+        assertFalse(output.getAll().contains(java.net.URI.create(replacement.shareUrl()).getFragment()));
     }
 
     private long count(Debt debt) {
@@ -266,7 +289,7 @@ class LinkPostgreSqlIT {
         // Exhaust the per-process allocation after the first row commits, simulating an interrupted batch.
         var interrupted = new LinkService(new LinkRepository(jdbc), obligations,
                 new LinkCrypto(TestLinkKeys.ring("current"), new SecureRandom(), 1),
-                new LinkConfiguration.LinkOrigin("https://example.invalid", false), transactions);
+                new LinkConfiguration.LinkOrigin("https://example.invalid", false), transactions, limits, 5, java.time.Duration.ofMinutes(1));
         assertEquals(LinkAccess.Reason.LINK_CREDENTIAL_UNAVAILABLE,
                 assertThrows(LinkAccess.Rejection.class, () -> interrupted.rotateBatch(100)).reason());
         assertEquals(1, service.remaining());
@@ -278,7 +301,7 @@ class LinkPostgreSqlIT {
         // Restart-like reconstruction uses only committed database state and the externally configured keyring.
         var resumed = new LinkService(new LinkRepository(jdbc), obligations,
                 new LinkCrypto(TestLinkKeys.ring("current"), new SecureRandom(), 10_000),
-                new LinkConfiguration.LinkOrigin("https://example.invalid", false), transactions);
+                new LinkConfiguration.LinkOrigin("https://example.invalid", false), transactions, limits, 5, java.time.Duration.ofMinutes(1));
         assertEquals(1, resumed.rotateBatch(100));
         assertEquals(0, resumed.remaining());
         assertEquals(0, resumed.rotateBatch(100));
@@ -312,7 +335,7 @@ class LinkPostgreSqlIT {
         };
         var operator = new LinkService(gated, obligations,
                 new LinkCrypto(TestLinkKeys.ring("current"), new SecureRandom(), 10_000),
-                new LinkConfiguration.LinkOrigin("https://example.invalid", false), transactions);
+                new LinkConfiguration.LinkOrigin("https://example.invalid", false), transactions, limits, 5, java.time.Duration.ofMinutes(1));
         try (var executor = Executors.newSingleThreadExecutor()) {
             var rotation = executor.submit(() -> operator.rotateBatch(100));
             try {

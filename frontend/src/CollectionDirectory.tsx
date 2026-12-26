@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { authClient } from './auth';
+import { PaymentLinkPanel } from './PaymentLinkPanel';
 import type { ActivationResult, Draft, Collection, CollectionPage, Preview, Activated, ObligationPage, ObligationDetail, Reconciliation, Totals } from './collections';
 import { clearActivationRecovery, readActivationRecovery, rememberActivation } from './collections';
 import type { GroupPage } from './groups';
@@ -373,6 +374,8 @@ function ActivatedDashboard({ client, collection }: { client: Client; collection
         <p>Initiated {detail.latestAttempt.initiatedAt} · Deadline {detail.latestAttempt.deadlineAt}</p>
         {detail.latestAttempt.resolvedAt && <p>Resolved {detail.latestAttempt.resolvedAt} {detail.latestAttempt.failureReason}</p>}
       </div> : <p>No payment attempts.</p>}
+      <PaymentLinkPanel key={detail.id} client={client} obligationId={detail.id}
+        payable={detail.status === 'OUTSTANDING' || detail.status === 'OVERDUE'} />
     </section> : <>
       {report && <><p>Business date (IST) {report.businessDate}</p><FinancialTotals totals={report.totals} />
         <p>{report.obligationCounts.paid} paid · {report.obligationCounts.outstanding} outstanding · {report.obligationCounts.overdue} overdue · {report.obligationCounts.cancelled} cancelled</p></>}

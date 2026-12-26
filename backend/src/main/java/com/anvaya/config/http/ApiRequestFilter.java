@@ -41,6 +41,7 @@ public class ApiRequestFilter extends OncePerRequestFilter {
         request.setAttribute(REQUEST_ID, id);
         response.setHeader("X-Request-ID", id);
         response.setHeader("Cache-Control", "no-store");
+        response.setHeader("Referrer-Policy", "no-referrer");
         try (var ignored = MDC.putCloseable(REQUEST_ID, id)) {
             try {
                 if (request.getContentLengthLong() > MAX_BODY) {

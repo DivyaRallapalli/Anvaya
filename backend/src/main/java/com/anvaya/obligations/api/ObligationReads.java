@@ -20,6 +20,12 @@ public interface ObligationReads {
     record Attempt(String id, String obligationId, int attemptNumber, String status, Instant initiatedAt,
                    Instant deadlineAt, Instant resolvedAt, String failureReason, String acceptedPaymentId) {}
     record Detail(@com.fasterxml.jackson.annotation.JsonUnwrapped Obligation obligation, Payment activePayment, Attempt latestAttempt) {}
+    record GuestAttempt(int attemptNumber, String status, Instant initiatedAt, Instant deadlineAt,
+                        Instant resolvedAt, String failureReason) {}
+    record GuestRequest(String collectorDisplayName, String participantLabel, String collectionTitle,
+                        String amountPaise, String currency, LocalDate dueDate, String obligationStatus,
+                        boolean canStartNewAttempt, GuestAttempt latestAttempt, Integer pollAfterSeconds) {}
+    java.util.Optional<GuestRequest> guest(long owner, long obligation);
     record Page(List<Obligation> items, int page, int size, String totalItems) {}
     AsOf asOf();
     Summary summary(long owner, long cycle, LocalDate date);

@@ -3,6 +3,7 @@ import type { FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
 import { AppShell, Button, ErrorState, Field, Loading, Status } from './ui';
+import { GuestPaymentPage, guestCredential } from './GuestPaymentPage';
 import { CollectionDirectory } from './CollectionDirectory';
 import { clearActivationRecovery } from './collections';
 import { GroupDirectory } from './GroupDirectory';
@@ -214,4 +215,6 @@ function App() {
   </AppShell>;
 }
 
-createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>);
+const payerCredential = window.location.pathname === '/pay' ? guestCredential() : null;
+createRoot(document.getElementById('root')!).render(
+  payerCredential ? <GuestPaymentPage credential={payerCredential} /> : <StrictMode><App /></StrictMode>);

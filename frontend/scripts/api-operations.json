@@ -189,19 +189,19 @@
     "id": "getPaymentLink",
     "method": "GET",
     "path": "/api/v1/obligations/{o}/payment-link",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "revokePaymentLink",
     "method": "POST",
     "path": "/api/v1/obligations/{o}/payment-links/{l}/revoke",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "regeneratePaymentLink",
     "method": "POST",
     "path": "/api/v1/obligations/{o}/payment-links/{l}/regenerate",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "prepareReminder",
@@ -219,7 +219,7 @@
     "id": "getGuestPaymentRequest",
     "method": "GET",
     "path": "/api/v1/guest/payment-request",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "initiateGuestAttempt",

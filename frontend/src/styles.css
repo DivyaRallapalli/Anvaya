@@ -92,3 +92,8 @@ nav button[aria-pressed="false"] { background: var(--surface); color: var(--acce
 .financial-metric span, .financial-metric strong { display: block; }
 .obligation-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; padding: .75rem 0; border-bottom: 1px solid #cbd5d1; }
 progress { width: 100%; }
+
+.guest-request { max-width: 42rem; margin: 2rem auto; overflow-wrap: anywhere; }
+.guest-request dl { display: grid; grid-template-columns: minmax(0, 1fr); gap: .35rem; }
+.guest-request dt { font-weight: 600; }
+.guest-request dd { margin: 0 0 .9rem; }

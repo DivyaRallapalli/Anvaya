@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 test.use({ trace: 'off' });
 
 test('collection review, roster revalidation and activation support exact previews and safe replay', async ({ page, context }) => {
+  test.setTimeout(90_000);
   test.skip(process.env.ANVAYA_LIVE_TEST !== '1', 'Requires running backend and PostgreSQL');
   const base = process.env.ANVAYA_PACKAGED_TEST === '1'
     ? `http://127.0.0.1:${process.env.ANVAYA_LOCAL_API_PORT ?? '8080'}` : '';
@@ -161,7 +162,75 @@ test('collection review, roster revalidation and activation support exact previe
   await page.getByRole('button', { name: 'View First member' }).click();
   await expect(page.getByRole('heading', { name: 'First member' })).toBeVisible();
   await expect(page.getByText('No active payment.')).toBeVisible();
+  await expect(page.getByText('Current link: Available')).toBeVisible();
+  // Confirm success only for a fulfilled clipboard write, then exercise denial and manual fallback.
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
+    configurable: true, value: { writeText: () => Promise.resolve() },
+  }));
+  await page.getByRole('button', { name: 'Copy payment link' }).click();
+  await expect(page.getByText('Payment link copied.')).toBeVisible();
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
+    configurable: true, value: { writeText: () => Promise.reject(new Error('Clipboard denied')) },
+  }));
+  await page.getByRole('button', { name: 'Copy payment link' }).click();
+  const link = page.getByLabel('Private payment link');
+  await expect(link).toBeVisible();
+  await expect(page.getByText('Payment link copied.')).toHaveCount(0);
+  const originalUrl = await link.inputValue();
+  const guestPage = await context.newPage();
+  const guestRequests: string[] = [];
+  let explicitGuestAuthorization = false;
+  await guestPage.route('**/api/v1/guest/payment-request', async route => {
+    const headers = await route.request().allHeaders();
+    explicitGuestAuthorization = !headers.cookie && headers.authorization ===
+      'PaymentLink ' + new URL(originalUrl).hash.slice(1);
+    await route.continue();
+  });
+  guestPage.on('request', request => {
+    if (request.url().includes('/api/v1/')) guestRequests.push(new URL(request.url()).pathname);
+  });
+  await guestPage.goto(`${base}/pay`);
+  async function openPrivateLink(url: string) {
+    await guestPage.evaluate(fragment => { window.location.hash = fragment; }, new URL(url).hash);
+  }
+  await openPrivateLink(originalUrl);
+  await expect(guestPage.getByRole('heading', { name: 'January fees' })).toBeVisible();
+  await expect(guestPage.getByText('₹10.50', { exact: true })).toBeVisible();
+  await expect(guestPage.getByText('First member', { exact: true })).toHaveCount(0);
+  expect(await guestPage.evaluate(() => !location.hash)).toBe(true);
+  expect(guestRequests.every(path => path === '/api/v1/guest/payment-request')).toBe(true);
+  expect(explicitGuestAuthorization).toBe(true);
+  await guestPage.reload();
+  await expect(guestPage.getByText('Reopen the original payment link to continue.')).toBeVisible();
+  await openPrivateLink(originalUrl);
+  await expect(guestPage.getByRole('heading', { name: 'January fees' })).toBeVisible();
+  await guestPage.close();
+
+  await page.getByRole('button', { name: 'Revoke link' }).click();
+  await page.getByRole('button', { name: 'Confirm revocation' }).click();
+  await expect(page.getByText('Payment link revoked.')).toBeVisible();
+  await expect(page.getByText('Current link: Revoked')).toBeVisible();
+  await expect(link).toHaveCount(0);
+  await page.getByRole('button', { name: 'Regenerate link' }).click();
+  await page.getByRole('button', { name: 'Confirm regeneration' }).click();
+  await expect(page.getByText('Replacement link created.')).toBeVisible();
+  await page.getByRole('button', { name: 'Copy payment link' }).click();
+  await expect(link).toBeVisible();
+  const replacementUrl = await link.inputValue();
+  expect(replacementUrl !== originalUrl).toBe(true);
+  const guestContext = await context.browser()!.newContext();
+  try {
+    const privatePage = await guestContext.newPage();
+    await privatePage.goto(new URL('/pay', replacementUrl).href);
+    await privatePage.evaluate(fragment => { location.hash = fragment; }, new URL(originalUrl).hash);
+    await expect(privatePage.getByText('This payment link is invalid or revoked.')).toBeVisible();
+    await privatePage.evaluate(fragment => { location.hash = fragment; }, new URL(replacementUrl).hash);
+    await expect(privatePage.getByRole('heading', { name: 'January fees' })).toBeVisible();
+    expect(await privatePage.evaluate(() => !location.hash && localStorage.length === 0 && sessionStorage.length === 0)).toBe(true);
+    expect((await guestContext.cookies()).length).toBe(0);
+  } finally { await guestContext.close(); }
   await page.getByRole('button', { name: 'Back to obligations' }).click();
+  await expect(link).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'View First member' })).toBeVisible();
 
   // Explicitly opt into an isolated PostgreSQL fixture container for read-only lifecycle views.
@@ -182,6 +251,12 @@ test('collection review, roster revalidation and activation support exact previe
     await expect(page.getByLabel('Collection completion')).toHaveAttribute('value', '100.00');
     await page.getByRole('button', { name: 'View First member' }).click();
     await expect(page.getByText('MANUAL_CASH · ₹10.50')).toBeVisible();
+    await expect(page.getByText('Current link: Available')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Regenerate link' })).toHaveCount(0);
+    const statusPage = await context.newPage();
+    await statusPage.goto(`${base}/pay`);
+    await statusPage.evaluate(fragment => { location.hash = fragment; }, new URL(replacementUrl).hash);
+    await expect(statusPage.getByText('PAID', { exact: true })).toBeVisible();
     fixture(`begin;
       update payment_record p set reversed_at=now(),reversed_by=p.collector_id,reversal_reason='Fictional correction'
         from (${scope}) f where p.collector_id=f.collector_id and p.obligation_id=f.id and p.reversed_at is null;
@@ -194,6 +269,12 @@ test('collection review, roster revalidation and activation support exact previe
     await page.getByRole('button', { name: 'View First member' }).click();
     await expect(page.getByText(/Fictional cancellation/)).toBeVisible();
     await expect(page.getByText('No active payment.')).toBeVisible();
+    await expect(page.getByText('Current link: Available')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Regenerate link' })).toHaveCount(0);
+    await statusPage.reload();
+    await statusPage.evaluate(fragment => { location.hash = fragment; }, new URL(replacementUrl).hash);
+    await expect(statusPage.getByText('CANCELLED', { exact: true })).toBeVisible();
+    await statusPage.close();
     await page.getByRole('button', { name: 'Back to obligations' }).click();
   }
   await page.getByRole('button', { name: 'Back to collections' }).click();

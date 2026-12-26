@@ -22,11 +22,17 @@ class ObligationLinkLookup implements ObligationLinkAccess {
 
     @Override
     public boolean isPayable(long owner, long obligation) {
-        return Boolean.TRUE.equals(jdbc.queryForObject("""
-                select exists(select 1 from payment_obligation o
-                  where o.collector_id=? and o.id=? and o.cancelled_at is null
-                  and not exists(select 1 from payment_record p where p.collector_id=o.collector_id
-                    and p.obligation_id=o.id and p.reversed_at is null))
-                """, Boolean.class, owner, obligation));
+        return eligibility(owner, obligation) == Eligibility.PAYABLE;
+    }
+
+    @Override
+    public Eligibility eligibility(long owner, long obligation) {
+        return jdbc.queryForList("""
+                select case when o.cancelled_at is not null then 'CANCELLED'
+                  when exists(select 1 from payment_record p where p.collector_id=o.collector_id
+                    and p.obligation_id=o.id and p.reversed_at is null) then 'PAID'
+                  else 'PAYABLE' end
+                from payment_obligation o where o.collector_id=? and o.id=?
+                """, String.class, owner, obligation).stream().map(Eligibility::valueOf).findFirst().orElse(Eligibility.MISSING);
     }
 }

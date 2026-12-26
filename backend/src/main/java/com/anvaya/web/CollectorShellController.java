@@ -5,6 +5,6 @@ import org.springframework.web.bind.annotation.GetMapping;
 
 @Controller
 class CollectorShellController {
-    @GetMapping({"/register", "/sign-in", "/workspace"})
+    @GetMapping({"/register", "/sign-in", "/workspace", "/pay"})
     String shell() { return "forward:/index.html"; }
 }

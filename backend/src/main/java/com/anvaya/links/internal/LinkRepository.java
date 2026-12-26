@@ -19,12 +19,33 @@ class LinkRepository {
     LinkRepository(JdbcTemplate jdbc) { this.jdbc = jdbc; }
 
     Optional<Long> insertInitial(long owner, long obligation, byte[] digest, byte[] envelope, String keyId) {
+        return insert(owner, obligation, null, digest, envelope, keyId);
+    }
+
+    Optional<Long> insert(long owner, long obligation, Long predecessor, byte[] digest, byte[] envelope, String keyId) {
         // Target only digest uniqueness. A collision still causes the entire issuance command to roll back.
         return jdbc.queryForList("""
                 insert into payment_link(collector_id, obligation_id, token_digest, token_ciphertext,
-                  encryption_key_id, issued_at) values (?,?,?,?,?,clock_timestamp())
+                  encryption_key_id, previous_link_id, issued_at) values (?,?,?,?,?,?,clock_timestamp())
                 on conflict on constraint uq_link_digest do nothing returning id
-                """, Long.class, owner, obligation, digest, envelope, keyId).stream().findFirst();
+                """, Long.class, owner, obligation, digest, envelope, keyId, predecessor).stream().findFirst();
+    }
+
+    Optional<Scope> latest(long owner, long obligation) {
+        return jdbc.query("""
+                select l.collector_id,l.obligation_id,l.id from payment_link l
+                where l.collector_id=? and l.obligation_id=? and not exists (
+                    select 1 from payment_link successor where successor.collector_id=l.collector_id
+                    and successor.obligation_id=l.obligation_id and successor.previous_link_id=l.id)
+                """, (rs, row) -> scope(rs), owner, obligation).stream().findFirst();
+    }
+
+    void revoke(Scope scope) {
+        jdbc.update("""
+                update payment_link set revoked_at=greatest(clock_timestamp(),issued_at), revoked_by=?,
+                    token_ciphertext=null, encryption_key_id=null
+                where collector_id=? and obligation_id=? and id=? and revoked_at is null
+                """, scope.collectorId(), scope.collectorId(), scope.obligationId(), scope.linkId());
     }
 
     boolean isInitial(Scope scope) {

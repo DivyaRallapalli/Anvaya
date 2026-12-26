@@ -3,6 +3,9 @@ package com.anvaya.links.internal;
 import com.anvaya.links.api.LinkAccess;
 import com.anvaya.obligations.api.ObligationLinkAccess;
 import java.security.MessageDigest;
+import java.time.Duration;
+import com.anvaya.security.RateLimits;
+import org.springframework.beans.factory.annotation.Value;
 import java.sql.SQLException;
 import java.util.Arrays;
 import java.util.Map;
@@ -25,13 +28,21 @@ class LinkService implements LinkAccess {
     private final LinkCrypto crypto;
     private final LinkConfiguration.LinkOrigin origin;
     private final TransactionTemplate transaction;
+    private final RateLimits limits;
+    private final int regenerationLimit;
+    private final Duration regenerationWindow;
 
     LinkService(LinkRepository links, ObligationLinkAccess obligations, LinkCrypto crypto,
-                LinkConfiguration.LinkOrigin origin, PlatformTransactionManager transactions) {
+                LinkConfiguration.LinkOrigin origin, PlatformTransactionManager transactions,
+                RateLimits limits, @Value("${anvaya.security.link-regeneration-limit:5}") int regenerationLimit,
+                @Value("${anvaya.security.link-regeneration-window:1m}") Duration regenerationWindow) {
         this.links = links;
         this.obligations = obligations;
         this.crypto = crypto;
         this.origin = origin;
+        this.limits = limits;
+        this.regenerationLimit = regenerationLimit;
+        this.regenerationWindow = regenerationWindow;
         transaction = new TransactionTemplate(transactions);
         transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
@@ -162,6 +173,66 @@ class LinkService implements LinkAccess {
     private byte[] decrypt(PaymentLink link) {
         return crypto.decrypt(link.scope().collectorId(), link.scope().obligationId(),
                 link.digest(), link.keyId(), link.ciphertext());
+    }
+
+    @Override
+    public Link latest(long owner, long obligation) {
+        return executeRetried(() -> {
+            if (!obligations.lockOwned(owner, obligation, false)) throw new Rejection(RESOURCE_NOT_FOUND);
+            Scope scope = links.latest(owner, obligation).orElseThrow(() -> new Rejection(RESOURCE_NOT_FOUND));
+            return view(links.lock(scope, false).orElseThrow(() -> new Rejection(RESOURCE_NOT_FOUND)));
+        });
+    }
+
+    @Override
+    public Link revoke(Scope scope) {
+        return executeRetried(() -> {
+            PaymentLink link = locked(scope, true).orElseThrow(() -> new Rejection(RESOURCE_NOT_FOUND));
+            if (link.valid()) links.revoke(scope);
+            return view(links.lock(scope, true).orElseThrow(() -> new Rejection(RESOURCE_NOT_FOUND)));
+        });
+    }
+
+    @Override
+    public Link regenerate(Scope predecessor) {
+        return executeRetried(() -> {
+            PaymentLink old = locked(predecessor, true).orElseThrow(() -> new Rejection(RESOURCE_NOT_FOUND));
+            long owner = predecessor.collectorId(), obligation = predecessor.obligationId();
+            limits.consume("link-regeneration:" + owner + ":" + obligation, regenerationLimit, regenerationWindow);
+            if (links.latest(owner, obligation).filter(predecessor::equals).isEmpty())
+                throw new Rejection(STALE_PAYMENT_LINK);
+            switch (obligations.eligibility(owner, obligation)) {
+                case MISSING -> throw new Rejection(RESOURCE_NOT_FOUND);
+                case CANCELLED -> throw new Rejection(OBLIGATION_CANCELLED);
+                case PAID -> throw new Rejection(ALREADY_PAID);
+                case PAYABLE -> { }
+            }
+            if (old.valid()) links.revoke(predecessor);
+            byte[] token = crypto.generate();
+            try {
+                byte[] digest = LinkCrypto.digest(token);
+                long id = links.insert(owner, obligation, predecessor.linkId(), digest,
+                        crypto.encrypt(owner, obligation, digest, token), crypto.activeId())
+                        .orElseThrow(() -> new Rejection(DIGEST_COLLISION));
+                return view(links.lock(new Scope(owner, obligation, id), true)
+                        .orElseThrow(() -> new Rejection(LINK_CREDENTIAL_UNAVAILABLE)));
+            } finally {
+                Arrays.fill(token, (byte) 0);
+            }
+        });
+    }
+
+    private Link view(PaymentLink link) {
+        String shareUrl = null;
+        if (link.valid()) {
+            byte[] token = decrypt(link);
+            try { shareUrl = origin.shareUrl(token); }
+            finally { Arrays.fill(token, (byte) 0); }
+        }
+        return new Link(Long.toString(link.scope().linkId()), Long.toString(link.scope().obligationId()),
+                link.valid() ? "VALID" : "REVOKED",
+                link.previousLinkId() == null ? null : link.previousLinkId().toString(),
+                link.issuedAt(), link.revokedAt(), shareUrl);
     }
 
     /** Operator command only. Each candidate has an independent, resumable transaction. */

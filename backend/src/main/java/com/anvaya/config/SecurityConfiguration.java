@@ -2,6 +2,7 @@ package com.anvaya.config;
 
 import com.anvaya.config.http.Problems;
 import com.anvaya.security.AuthRequestFilter;
+import com.anvaya.security.GuestSessionFilter;
 import com.anvaya.security.RateLimits;
 import java.time.Duration;
 import java.util.List;
@@ -45,6 +46,31 @@ public class SecurityConfiguration {
     }
 
     @Bean
+    @org.springframework.core.annotation.Order(1)
+    SecurityFilterChain guestSecurityFilterChain(HttpSecurity http) throws Exception {
+        return http
+                .securityMatcher(GuestSessionFilter::matches)
+                .addFilterBefore(new GuestSessionFilter(),
+                        org.springframework.security.web.context.SecurityContextHolderFilter.class)
+                .sessionManagement(session -> session.sessionCreationPolicy(
+                        org.springframework.security.config.http.SessionCreationPolicy.STATELESS))
+                .securityContext(context -> context.securityContextRepository(
+                        new org.springframework.security.web.context.NullSecurityContextRepository()))
+                .csrf(csrf -> csrf.disable())
+                .requestCache(cache -> cache.disable())
+                .logout(logout -> logout.disable())
+                .authorizeHttpRequests(auth -> auth.anyRequest().permitAll())
+                .headers(headers -> headers
+                        .referrerPolicy(policy -> policy.policy(ReferrerPolicy.NO_REFERRER))
+                        .contentSecurityPolicy(csp -> csp.policyDirectives(
+                                "default-src 'self'; script-src 'self'; style-src 'self'; " +
+                                "img-src 'self' data:; connect-src 'self'; object-src 'none'; " +
+                                "base-uri 'none'; frame-ancestors 'none'; form-action 'self'")))
+                .build();
+    }
+
+    @Bean
+    @org.springframework.core.annotation.Order(2)
     SecurityFilterChain securityFilterChain(HttpSecurity http, Problems problems, RateLimits limits,
                                             HttpSessionCsrfTokenRepository csrfTokens,
                                             HttpSessionSecurityContextRepository contexts,
@@ -82,7 +108,7 @@ public class SecurityConfiguration {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(EndpointRequest.to(HealthEndpoint.class)).permitAll()
                         .requestMatchers(EndpointRequest.toAnyEndpoint()).denyAll()
-                        .requestMatchers(HttpMethod.GET, "/", "/index.html", "/assets/**", "/sign-in", "/register", "/workspace").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/", "/index.html", "/assets/**", "/sign-in", "/register", "/workspace", "/pay").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/auth/csrf").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/register", "/api/v1/auth/sign-in").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/auth/me").authenticated()
@@ -96,6 +122,9 @@ public class SecurityConfiguration {
                         .requestMatchers(HttpMethod.DELETE, "/api/v1/groups/{g}/members/{p}").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/v1/collections", "/api/v1/collections/{c}", "/api/v1/collections/{c}/preview",
                                 "/api/v1/collections/{c}/obligations", "/api/v1/collections/{c}/reconciliation", "/api/v1/obligations/{o}").authenticated()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/obligations/{o}/payment-link").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/obligations/{o}/payment-links/{l}/revoke",
+                                "/api/v1/obligations/{o}/payment-links/{l}/regenerate").authenticated()
                         .requestMatchers(HttpMethod.POST, "/api/v1/collections", "/api/v1/collections/{c}/activate").authenticated()
                         .requestMatchers(HttpMethod.PUT, "/api/v1/collections/{c}/draft").authenticated()
                         .anyRequest().denyAll())

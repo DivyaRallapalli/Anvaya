@@ -1,13 +1,14 @@
 package com.anvaya.links.api;
 
 import java.util.Optional;
+import java.time.Instant;
 import java.util.function.Supplier;
 
 /** Trusted in-process interface. Owners must come from authorized server context. */
 public interface LinkAccess {
     record Scope(long collectorId, long obligationId, long linkId) {}
 
-    enum Reason { RESOURCE_NOT_FOUND, LINK_CREDENTIAL_UNAVAILABLE, DIGEST_COLLISION, TEMPORARY_FAILURE, INELIGIBLE }
+    enum Reason { RESOURCE_NOT_FOUND, LINK_CREDENTIAL_UNAVAILABLE, DIGEST_COLLISION, TEMPORARY_FAILURE, INELIGIBLE, STALE_PAYMENT_LINK, ALREADY_PAID, OBLIGATION_CANCELLED, INVALID_PAYMENT_LINK }
 
     final class Rejection extends RuntimeException {
         private final Reason reason;
@@ -19,6 +20,15 @@ public interface LinkAccess {
 
         public Reason reason() { return reason; }
     }
+
+    record Link(String id, String obligationId, String status, String previousLinkId,
+                Instant issuedAt, Instant revokedAt, String shareUrl) {
+        @Override public String toString() { return "Link[redacted]"; }
+    }
+
+    Link latest(long owner, long obligation);
+    Link revoke(Scope scope);
+    Link regenerate(Scope predecessor);
 
     /** Run the entire activation command in a fresh transaction, at most three times on digest collision or a known transient lock/serialization failure.
      * Invoke outside any transaction and repeat all authorization and state checks inside the callback.

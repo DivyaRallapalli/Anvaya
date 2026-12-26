@@ -18,7 +18,7 @@ function object(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function parseProblem(value: unknown, status: number, requestId: string): Problem {
+export function parseProblem(value: unknown, status: number, requestId: string): Problem {
   const fallback = { status, code: 'UNEXPECTED_RESPONSE', requestId, errors: [] };
   try { canonicalUuid(requestId); } catch { return fallback; }
   if (!object(value) || value.status !== status || typeof value.code !== 'string' ||

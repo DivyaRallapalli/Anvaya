@@ -1,3 +1,4 @@
+import { paymentLink } from './paymentLinks';
 import { activationResult, draft, collection, collectionPage, preview, obligationPage, obligationDetail, reconciliation } from './collections';
 import type { Terms } from './collections';
 import { group, groupPage, membership } from './groups';
@@ -59,6 +60,12 @@ export function authClient(onSessionExpired: () => void) {
       request(`/api/v1/collections/${id}/reconciliation`, { decode: reconciliation, signal }),
     listObligations: (id: string, page: number, status: string, signal?: AbortSignal) =>
       request(`/api/v1/collections/${id}/obligations?page=${page}&size=25${status ? `&status=${status}` : ""}`, { decode: obligationPage, signal }),
+    getPaymentLink: (id: string, signal?: AbortSignal) =>
+      request(`/api/v1/obligations/${id}/payment-link`, { decode: paymentLink, signal }),
+    revokePaymentLink: (id: string, linkId: string, signal?: AbortSignal) =>
+      rosterWrite(`/api/v1/obligations/${id}/payment-links/${linkId}/revoke`, 'POST', paymentLink, signal),
+    regeneratePaymentLink: (id: string, linkId: string, signal?: AbortSignal) =>
+      rosterWrite(`/api/v1/obligations/${id}/payment-links/${linkId}/regenerate`, 'POST', paymentLink, signal),
     getObligation: (id: string, signal?: AbortSignal) =>
       request(`/api/v1/obligations/${id}`, { decode: obligationDetail, signal }),
     previewCollection: (id: string, signal?: AbortSignal) =>

@@ -15,7 +15,7 @@ import org.springframework.stereotype.Service;
 @Service
 class ObligationReadService implements ObligationReads {
     private static final String FACTS = """
-        select o.*, c.amount_paise, c.due_date, p.amount_paise as paid_amount,
+        select o.*, c.amount_paise, c.due_date, c.title as collection_title, p.amount_paise as paid_amount,
             case when o.cancelled_at is not null then 'CANCELLED'
                  when p.id is not null then 'PAID'
                  when c.due_date < :today then 'OVERDUE' else 'OUTSTANDING' end as status
@@ -90,6 +90,44 @@ class ObligationReadService implements ObligationReads {
                         r.getString("failure_reason"),r.getString("accepted_payment_id"))).optional().orElse(null);
                     return new Detail(item,payment,attempt);
                 });
+    }
+
+    /** Caller holds the obligation and exact valid link locks. Read only payer-visible facts. */
+    public Optional<GuestRequest> guest(long owner, long obligation) {
+        return jdbc.sql("""
+            with facts as (%s and o.id=:id)
+            select f.participant_name_at_issue, f.collection_title, f.amount_paise, f.due_date,
+                f.status as obligation_status, c.display_name, a.attempt_number, a.status as attempt_status,
+                a.initiated_at, a.deadline_at, a.resolved_at, a.failure_reason
+            from facts f join collector c on c.id=f.collector_id
+            left join lateral (
+                select attempt_number,status,initiated_at,deadline_at,resolved_at,failure_reason
+                from payment_attempt where collector_id=f.collector_id and obligation_id=f.id
+                order by attempt_number desc limit 1
+            ) a on true
+            """.formatted(FACTS)).param("owner", owner).param("id", obligation).param("today", asOf().date())
+            .query((r,n) -> {
+                String status = r.getString("obligation_status");
+                GuestAttempt attempt = r.getString("attempt_status") == null ? null :
+                        new GuestAttempt(r.getInt("attempt_number"), r.getString("attempt_status"),
+                                instant(r,"initiated_at"), instant(r,"deadline_at"),
+                                instant(r,"resolved_at"), r.getString("failure_reason"));
+                boolean pending = attempt != null && attempt.status().equals("PENDING");
+                return new GuestRequest(r.getString("display_name"), shortLabel(r.getString("participant_name_at_issue")),
+                        r.getString("collection_title"), r.getString("amount_paise"), "INR",
+                        r.getObject("due_date",LocalDate.class), status,
+                        !pending && (status.equals("OUTSTANDING") || status.equals("OVERDUE")),
+                        attempt, pending ? 3 : null);
+            }).optional();
+    }
+
+    private static String shortLabel(String name) {
+        String label = java.util.Arrays.stream(name.split("(?U)\\s+"))
+                .filter(part -> !part.isEmpty() && Character.isLetter(part.codePointAt(0)))
+                .limit(2)
+                .map(part -> new String(Character.toChars(part.codePointAt(0))) + ".")
+                .collect(java.util.stream.Collectors.joining(" "));
+        return label.isEmpty() ? "Participant" : label;
     }
 
     private static Obligation obligation(ResultSet r) throws SQLException {

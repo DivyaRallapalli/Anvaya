@@ -31,9 +31,11 @@ import static org.assertj.core.api.Assertions.catchThrowableOfType;
 @Testcontainers
 @ActiveProfiles("test")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
-        "anvaya.security.register-ip-limit=30", "anvaya.security.auth-ip-limit=120"
+        "anvaya.security.register-ip-limit=40", "anvaya.security.auth-ip-limit=200",
+        "anvaya.security.sign-in-ip-limit=45"
 })
-@org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc
+@org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc(
+        print = org.springframework.boot.test.autoconfigure.web.servlet.MockMvcPrint.NONE)
 class PostgreSqlIT {
     static final String MIGRATION = "test_migration";
     static final String RUNTIME = "test_runtime";
@@ -429,6 +431,223 @@ class PostgreSqlIT {
         var cancelled = json.readTree(authHttp(listPath + "?status=CANCELLED", get, fixture.session(), null, null).getBody());
         assertThat(cancelled.get("totalItems").asText()).isEqualTo("10");
         assertThat(cancelled.get("items").get(0).get("cancellation").get("reason").asText()).isEqualTo("Fictional cancellation");
+    }
+
+    private static final String GUEST = "/api/v1/guest/payment-request";
+
+    private org.springframework.http.ResponseEntity<String> guest(String credential, BrowserSession session) {
+        var headers = new org.springframework.http.HttpHeaders();
+        if (credential != null) headers.add("Authorization", "PaymentLink " + credential);
+        if (session != null) headers.add("Cookie", session.cookie());
+        return rest.exchange(origin() + GUEST, org.springframework.http.HttpMethod.GET,
+                new org.springframework.http.HttpEntity<>(headers), String.class);
+    }
+
+    private String credential(com.fasterxml.jackson.databind.JsonNode link) {
+        return java.net.URI.create(link.get("shareUrl").asText()).getFragment();
+    }
+
+    @Test
+    void linkManagementAndGuestContract() throws Exception {
+        var fixture = activationFixture(3, "9007199254740993", "2020-12-15");
+        var other = participantCollector();
+        var get = org.springframework.http.HttpMethod.GET;
+        var post = org.springframework.http.HttpMethod.POST;
+        assertThat(activate(fixture, "0").getStatusCode().value()).isEqualTo(200);
+        var rows = issuance(fixture);
+        var first = rows.getFirst();
+        assertThat(authHttp("/api/v1/participants/" + first.get("participant_id"), org.springframework.http.HttpMethod.PUT,
+                fixture.session(), Map.of("name", "Private fixture profile", "contactEmail", "fixture-private@example.test",
+                        "contactPhone", "+91 00000 00000"), origin()).getStatusCode().value()).isEqualTo(200);
+        String base = "/api/v1/obligations/" + first.get("id");
+        String exact = base + "/payment-links/" + first.get("link_id");
+        var retrieved = authHttp(base + "/payment-link", get, fixture.session(), null, null);
+        assertThat(retrieved.getStatusCode().value()).isEqualTo(200);
+        assertThat(retrieved.getHeaders().getCacheControl()).isEqualTo("no-store");
+        var link = json.readTree(retrieved.getBody());
+        assertThat(link.size()).isEqualTo(7);
+        assertThat(link.get("status").asText()).isEqualTo("VALID");
+        assertThat(link.get("previousLinkId").isNull()).isTrue();
+        assertThat(java.net.URI.create(link.get("shareUrl").asText()).getHost()).isEqualTo("example.invalid");
+        String token = credential(link);
+        problem(authHttp(base + "/payment-link", get, other, null, null), 404, "RESOURCE_NOT_FOUND");
+        problem(authHttp(exact + "/revoke", post, other, null, origin()), 404, "RESOURCE_NOT_FOUND");
+        problem(authHttp(exact + "/regenerate", post, other, null, origin()), 404, "RESOURCE_NOT_FOUND");
+        problem(authHttp(base + "/payment-links/" + rows.get(1).get("link_id") + "/revoke", post,
+                fixture.session(), null, origin()), 404, "RESOURCE_NOT_FOUND");
+        problem(authHttp(exact + "/revoke", post, new BrowserSession(fixture.session().cookie(), null),
+                null, origin()), 403, "CSRF_INVALID");
+        problem(guest(null, fixture.session()), 404, "INVALID_PAYMENT_LINK");
+        problem(guest("invalid", null), 404, "INVALID_PAYMENT_LINK");
+        problem(guest(java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(new byte[32]), null),
+                404, "INVALID_PAYMENT_LINK");
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(GUEST)
+                .header("Authorization", "PaymentLink " + token, "PaymentLink " + token))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isNotFound());
+        var guestResponse = guest(token, null);
+        assertThat(guestResponse.getStatusCode().value()).isEqualTo(200);
+        assertThat(guestResponse.getHeaders().getFirst("Set-Cookie")).isNull();
+        assertThat(guestResponse.getHeaders().getFirst("Referrer-Policy")).isEqualTo("no-referrer");
+        assertThat(guestResponse.getHeaders().getCacheControl()).isEqualTo("no-store");
+        var projected = json.readTree(guestResponse.getBody());
+        assertThat(projected.properties().stream().map(Map.Entry::getKey).toList()).containsExactlyInAnyOrder(
+                "collectorDisplayName", "participantLabel", "collectionTitle", "amountPaise", "currency",
+                "dueDate", "obligationStatus", "canStartNewAttempt", "latestAttempt", "pollAfterSeconds");
+        assertThat(projected.get("participantLabel").asText()).isEqualTo("M.");
+        assertThat(guestResponse.getBody().contains("fixture-private@example.test")).isFalse();
+        assertThat(guestResponse.getBody().contains("+91 00000 00000")).isFalse();
+        assertThat(guestResponse.getBody().contains("Private fixture profile")).isFalse();
+        assertThat(projected.get("amountPaise").asText()).isEqualTo("9007199254740993");
+        assertThat(projected.get("obligationStatus").asText()).isEqualTo("OVERDUE");
+        assertThat(projected.get("canStartNewAttempt").asBoolean()).isTrue();
+        var server = (org.springframework.boot.web.embedded.tomcat.TomcatWebServer) serverContext.getWebServer();
+        var servletContext = (org.apache.catalina.Context) server.getTomcat().getHost().findChild("");
+        String sessionId = fixture.session().cookie().split("=", 2)[1];
+        var collectorSession = servletContext.getManager().findSession(sessionId);
+        long lastAccess = collectorSession.getLastAccessedTime();
+        var withCookie = guest(token, fixture.session());
+        assertThat(withCookie.getStatusCode().value()).isEqualTo(200);
+        assertThat(withCookie.getHeaders().getFirst("Set-Cookie")).isNull();
+        assertThat(collectorSession.getLastAccessedTime()).isEqualTo(lastAccess);
+        assertThat(json.readTree(withCookie.getBody())).isEqualTo(projected);
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(GUEST)
+                .header("Authorization", "PaymentLink " + token).header("Origin", "https://foreign.example"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isForbidden());
+        assertThat(authHttp("me", get, fixture.session(), null, null).getStatusCode().value()).isEqualTo(200);
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(base + "/payment-link")
+                .header("Authorization", "PaymentLink " + token))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isUnauthorized());
+
+        // Pending work remains attached to the original link and retains its original deadline.
+        long attempt = new org.springframework.transaction.support.TransactionTemplate(transactionManager).execute(tx -> {
+            Long id = jdbc.queryForObject("""
+                    insert into payment_attempt(collector_id,obligation_id,initiating_link_id,attempt_number,initiated_at,deadline_at)
+                    values (?,?,?,1,now(),now()+interval '5 minutes') returning id
+                    """, Long.class, fixture.owner(), first.get("id"), first.get("link_id"));
+            jdbc.update("""
+                    insert into simulation_work(collector_id,attempt_id,result_id,planned_outcome,available_at)
+                    values (?,?,?,'FAILURE',now()+interval '1 minute')
+                    """, fixture.owner(), id, UUID.randomUUID());
+            return id;
+        });
+        var before = jdbc.queryForMap("select status,initiated_at,deadline_at,initiating_link_id from payment_attempt where id=?", attempt);
+        var revoked = authHttp(exact + "/revoke", post, fixture.session(), null, origin());
+        assertThat(revoked.getStatusCode().value()).isEqualTo(200);
+        var revokedLink = json.readTree(revoked.getBody());
+        assertThat(revokedLink.get("status").asText()).isEqualTo("REVOKED");
+        assertThat(revokedLink.get("shareUrl").isNull()).isTrue();
+        assertThat(jdbc.queryForObject("""
+                select token_ciphertext is null and encryption_key_id is null and octet_length(token_digest)=32
+                from payment_link where id=?
+                """, Boolean.class, first.get("link_id"))).isTrue();
+        problem(guest(token, null), 404, "INVALID_PAYMENT_LINK");
+        assertThat(json.readTree(authHttp(exact + "/revoke", post, fixture.session(), null, origin()).getBody())).isEqualTo(revokedLink);
+        assertThat(json.readTree(authHttp(base + "/payment-link", get, fixture.session(), null, null).getBody())).isEqualTo(revokedLink);
+
+        var replacement = authHttp(exact + "/regenerate", post, fixture.session(), null, origin());
+        assertThat(replacement.getStatusCode().value()).isEqualTo(201);
+        var successor = json.readTree(replacement.getBody());
+        assertThat(successor.get("previousLinkId").asText()).isEqualTo(first.get("link_id").toString());
+        assertThat(token.equals(credential(successor))).isFalse();
+        assertThat(jdbc.queryForMap("select status,initiated_at,deadline_at,initiating_link_id from payment_attempt where id=?", attempt)).isEqualTo(before);
+        var pending = json.readTree(guest(credential(successor), null).getBody());
+        assertThat(pending.get("latestAttempt").get("status").asText()).isEqualTo("PENDING");
+        assertThat(pending.get("canStartNewAttempt").asBoolean()).isFalse();
+        assertThat(pending.get("pollAfterSeconds").asInt()).isEqualTo(3);
+        problem(authHttp(exact + "/regenerate", post, fixture.session(), null, origin()), 409, "STALE_PAYMENT_LINK");
+        assertThat(json.readTree(authHttp(exact + "/revoke", post, fixture.session(), null, origin()).getBody())).isEqualTo(revokedLink);
+        assertThat(guest(credential(successor), null).getStatusCode().value()).isEqualTo(200);
+        // Two prior regeneration requests have consumed admissions; exhaust the per-obligation limit.
+        for (int i = 0; i < 3; i++)
+            problem(authHttp(exact + "/regenerate", post, fixture.session(), null, origin()), 409, "STALE_PAYMENT_LINK");
+        problem(authHttp(exact + "/regenerate", post, fixture.session(), null, origin()), 429, "RATE_LIMIT_EXCEEDED");
+
+        var paid = rows.get(1);
+        jdbc.update("""
+                insert into payment_record(collector_id,obligation_id,channel,amount_paise,manual_request_id,payment_date,recorded_by,recorded_at)
+                values (?,?,'MANUAL_CASH',9007199254740993,?,(now() at time zone 'Asia/Kolkata')::date,?,now())
+                """, fixture.owner(), paid.get("id"), UUID.randomUUID(), fixture.owner());
+        var cancelled = rows.get(2);
+        jdbc.update("update payment_obligation set cancelled_at=now(),cancelled_by=?,cancellation_reason='Fictional reason' where id=?",
+                fixture.owner(), cancelled.get("id"));
+        for (var row : List.of(paid, cancelled)) {
+            String path = "/api/v1/obligations/" + row.get("id");
+            var valid = authHttp(path + "/payment-link", get, fixture.session(), null, null);
+            assertThat(valid.getStatusCode().value()).isEqualTo(200);
+            var view = json.readTree(guest(credential(json.readTree(valid.getBody())), null).getBody());
+            boolean isPaid = row == paid;
+            assertThat(view.get("obligationStatus").asText()).isEqualTo(isPaid ? "PAID" : "CANCELLED");
+            assertThat(view.get("canStartNewAttempt").asBoolean()).isFalse();
+            assertThat(view.size()).isEqualTo(10);
+            problem(authHttp(path + "/payment-links/" + row.get("link_id") + "/regenerate", post,
+                    fixture.session(), null, origin()), 409, isPaid ? "ALREADY_PAID" : "OBLIGATION_CANCELLED");
+        }
+    }
+
+    @Test
+    void guestPreAuthenticationIpLimitIsBounded() throws Exception {
+        for (int i = 0; i < 180; i++) {
+            mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(GUEST)
+                    .with(request -> { request.setRemoteAddr("192.0.2.82"); return request; })
+                    .header("X-Forwarded-For", "198.51.100." + i))
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isNotFound())
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code").value("INVALID_PAYMENT_LINK"));
+        }
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(GUEST)
+                .with(request -> { request.setRemoteAddr("192.0.2.82"); return request; })
+                .header("X-Forwarded-For", "203.0.113.1"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isTooManyRequests())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header().exists("Retry-After"));
+    }
+
+    @Test
+    void concurrentRegenerationHasOneSuccessor() throws Exception {
+        var fixture = activationFixture(1);
+        assertThat(activate(fixture, "0").getStatusCode().value()).isEqualTo(200);
+        var row = issuance(fixture).getFirst();
+        String base = "/api/v1/obligations/" + row.get("id");
+        String path = base + "/payment-links/" + row.get("link_id") + "/regenerate";
+        var get = org.springframework.http.HttpMethod.GET;
+        var post = org.springframework.http.HttpMethod.POST;
+        String original = credential(json.readTree(authHttp(base + "/payment-link", get, fixture.session(), null, null).getBody()));
+        try (var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
+             var gate = source(postgres.getDatabaseName(), RUNTIME, RUNTIME_PASSWORD).getConnection()) {
+            gate.setAutoCommit(false);
+            try (var lock = gate.prepareStatement("select id from payment_obligation where collector_id=? and id=? for update")) {
+                lock.setLong(1, fixture.owner());
+                lock.setLong(2, ((Number) row.get("id")).longValue());
+                lock.executeQuery().close();
+            }
+            var first = executor.submit(() -> authHttp(path, post, fixture.session(), null, origin()));
+            var second = executor.submit(() -> authHttp(path, post, fixture.session(), null, origin()));
+            try {
+                long deadline = System.nanoTime() + java.time.Duration.ofSeconds(10).toNanos();
+                int waiting = 0;
+                while (waiting < 2 && System.nanoTime() < deadline) {
+                    waiting = jdbc.queryForObject("""
+                            select count(*) from pg_stat_activity where usename='test_runtime' and wait_event_type='Lock'
+                            and query like '%payment_obligation%' and query like '%for%update%'
+                            """, Integer.class);
+                    if (waiting < 2) Thread.sleep(20);
+                }
+                assertThat(waiting).isEqualTo(2);
+            } finally { gate.commit(); }
+            var a = first.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            var b = second.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(List.of(a.getStatusCode().value(), b.getStatusCode().value())).containsExactlyInAnyOrder(201,409);
+            problem(a.getStatusCode().value() == 409 ? a : b, 409, "STALE_PAYMENT_LINK");
+            var successor = json.readTree((a.getStatusCode().value() == 201 ? a : b).getBody());
+            assertThat(successor.get("previousLinkId").asText()).isEqualTo(row.get("link_id").toString());
+            assertThat(jdbc.queryForObject("select count(*) from payment_link where obligation_id=?", Long.class, row.get("id"))).isEqualTo(2);
+            assertThat(jdbc.queryForObject("select count(*) from payment_link where obligation_id=? and revoked_at is null", Long.class, row.get("id"))).isEqualTo(1);
+            problem(guest(original, null), 404, "INVALID_PAYMENT_LINK");
+            String replacementToken = credential(successor);
+            for (int i = 0; i < 60; i++)
+                assertThat(guest(replacementToken, null).getStatusCode().value()).isEqualTo(200);
+            var limited = guest(replacementToken, null);
+            problem(limited, 429, "RATE_LIMIT_EXCEEDED");
+            assertThat(limited.getHeaders().getFirst("Retry-After")).isNotNull();
+        }
     }
 
     private void assertReport(ActivationFixture fixture, String expected, String collected, String outstanding,
@@ -966,9 +1185,9 @@ class PostgreSqlIT {
         var throttled = authHttp("sign-in", post, session, Map.of("email", email, "password", "invalid"), origin());
         problem(throttled, 429, "RATE_LIMIT_EXCEEDED");
         assertThat(Long.parseLong(throttled.getHeaders().getFirst("Retry-After"))).isBetween(1L, 900L);
-        // Isolated IP fixture; exhaust the configured 30-request integration-test registration budget.
+        // Isolated IP fixture; exhaust the configured 40-request integration-test registration budget.
         // Arbitrary forwarded headers must not create new buckets.
-        for (int i = 0; i < 30; i++) {
+        for (int i = 0; i < 40; i++) {
             mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(AUTH + "register")
                     .with(request -> { request.setRemoteAddr("192.0.2.41"); return request; })
                     .header("Origin", "http://localhost").header("X-Forwarded-For", "198.51.100." + i))

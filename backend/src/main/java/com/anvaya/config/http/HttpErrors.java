@@ -28,6 +28,22 @@ public class HttpErrors {
         return problems.response(request, MALFORMED_REQUEST, List.of());
     }
 
+    @ExceptionHandler(com.anvaya.links.api.LinkAccess.Rejection.class)
+    ResponseEntity<Problems.Problem> link(HttpServletRequest request, com.anvaya.links.api.LinkAccess.Rejection failure) {
+        var code = switch (failure.reason()) {
+            case RESOURCE_NOT_FOUND -> RESOURCE_NOT_FOUND;
+            case INVALID_PAYMENT_LINK -> INVALID_PAYMENT_LINK;
+            case STALE_PAYMENT_LINK -> STALE_PAYMENT_LINK;
+            case ALREADY_PAID -> ALREADY_PAID;
+            case OBLIGATION_CANCELLED -> OBLIGATION_CANCELLED;
+            case TEMPORARY_FAILURE -> TEMPORARY_FAILURE;
+            case LINK_CREDENTIAL_UNAVAILABLE, DIGEST_COLLISION -> request.getRequestURI().startsWith("/api/v1/guest/")
+                    ? TEMPORARY_FAILURE : LINK_CREDENTIAL_UNAVAILABLE;
+            case INELIGIBLE -> INTERNAL_ERROR;
+        };
+        return problems.response(request, code, List.of());
+    }
+
     @ExceptionHandler(IdentityRejection.class)
     ResponseEntity<Problems.Problem> identity(HttpServletRequest request, IdentityRejection failure) {
         var code = Problems.Code.valueOf(failure.reason().name());

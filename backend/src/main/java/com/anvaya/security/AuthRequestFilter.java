@@ -75,7 +75,8 @@ public final class AuthRequestFilter extends OncePerRequestFilter {
                 || operation.matches("(PUT|DELETE) /api/v1/groups/[^/]+/members/[^/]+")
                 || operation.matches("(GET|POST) /api/v1/collections")
                 || operation.matches("GET /api/v1/collections/[^/]+(/preview|/obligations|/reconciliation)?")
-                || operation.matches("GET /api/v1/obligations/[^/]+")
+                || operation.matches("GET /api/v1/obligations/[^/]+(/payment-link)?")
+                || operation.matches("POST /api/v1/obligations/[^/]+/payment-links/[^/]+/(revoke|regenerate)")
                 || operation.matches("PUT /api/v1/collections/[^/]+/draft")
                 || operation.matches("POST /api/v1/collections/[^/]+/activate");
         boolean protectedOperation = PROTECTED.contains(operation) || collectorOperation;
@@ -96,7 +97,7 @@ public final class AuthRequestFilter extends OncePerRequestFilter {
             problems.write(request, response, RATE_LIMIT_EXCEEDED);
             return;
         }
-        if (!request.getMethod().equals("GET") && !sameOrigin(request)) {
+        if (!request.getMethod().equals("GET") && !sameOrigin(request, publicOrigin)) {
             problems.write(request, response, FORBIDDEN);
             return;
         }
@@ -128,7 +129,7 @@ public final class AuthRequestFilter extends OncePerRequestFilter {
         chain.doFilter(request, response);
     }
 
-    private boolean sameOrigin(HttpServletRequest request) {
+    public static boolean sameOrigin(HttpServletRequest request, String publicOrigin) {
         String expected = publicOrigin.isBlank() ? requestOrigin(request) : publicOrigin;
         String origin = request.getHeader("Origin");
         if (origin != null) return expected.equals(origin) && java.util.Collections.list(request.getHeaders("Origin")).size() == 1;
