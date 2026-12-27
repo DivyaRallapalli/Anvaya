@@ -204,7 +204,28 @@ test('collection review, roster revalidation and activation support exact previe
   await expect(guestPage.getByText('Reopen the original payment link to continue.')).toBeVisible();
   await openPrivateLink(originalUrl);
   await expect(guestPage.getByRole('heading', { name: 'January fees' })).toBeVisible();
+  await expect(guestPage.getByText('Simulated payment initiation is currently unavailable.')).toBeVisible();
+  // Initiation is exercised through the approved API in this isolated live test only.
+  const started = await guestPage.evaluate(async token => {
+    const response = await fetch('/api/v1/guest/payment-request/attempts', {
+      method: 'POST', credentials: 'omit', cache: 'no-store',
+      headers: { Authorization: `PaymentLink ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expectedLatestAttemptNumber: null }),
+    });
+    if (response.status !== 202) throw new Error('Fixture attempt initiation failed: ' + response.status);
+    const data = await response.json();
+    return { deadline: data.latestAttempt.deadlineAt, number: data.latestAttempt.attemptNumber };
+  }, new URL(originalUrl).hash.slice(1));
+  expect(started.number).toBe(1);
+  await guestPage.reload();
+  await expect(guestPage.getByText('Reopen the original payment link to continue.')).toBeVisible();
+  await openPrivateLink(originalUrl);
+  await expect(guestPage.getByText('Attempt 1 · PENDING')).toBeVisible();
+  await expect(guestPage.getByText(`Deadline (UTC) ${started.deadline}`)).toBeVisible();
   await guestPage.close();
+  await page.getByRole('button', { name: 'Refresh attempts' }).click();
+  await expect(page.getByText('Attempt 1 · PENDING')).toBeVisible();
+  await expect(page.getByText(`Deadline (UTC) ${started.deadline}`)).toBeVisible();
 
   await page.getByRole('button', { name: 'Revoke link' }).click();
   await page.getByRole('button', { name: 'Confirm revocation' }).click();
@@ -226,6 +247,8 @@ test('collection review, roster revalidation and activation support exact previe
     await expect(privatePage.getByText('This payment link is invalid or revoked.')).toBeVisible();
     await privatePage.evaluate(fragment => { location.hash = fragment; }, new URL(replacementUrl).hash);
     await expect(privatePage.getByRole('heading', { name: 'January fees' })).toBeVisible();
+    await expect(privatePage.getByText('Attempt 1 · PENDING')).toBeVisible();
+    await expect(privatePage.getByText(`Deadline (UTC) ${started.deadline}`)).toBeVisible();
     expect(await privatePage.evaluate(() => !location.hash && localStorage.length === 0 && sessionStorage.length === 0)).toBe(true);
     expect((await guestContext.cookies()).length).toBe(0);
   } finally { await guestContext.close(); }

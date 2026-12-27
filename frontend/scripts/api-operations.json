@@ -177,7 +177,7 @@
     "id": "listAttempts",
     "method": "GET",
     "path": "/api/v1/obligations/{o}/attempts",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "listDeliveries",
@@ -225,6 +225,6 @@
     "id": "initiateGuestAttempt",
     "method": "POST",
     "path": "/api/v1/guest/payment-request/attempts",
-    "implemented": false
+    "implemented": true
   }
 ]

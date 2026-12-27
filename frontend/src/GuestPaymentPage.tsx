@@ -20,7 +20,9 @@ export function GuestPaymentPage({ credential }: { credential: ReturnType<typeof
 
   useEffect(() => {
     const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const clear = () => {
+      clearTimeout(timer);
       controller.abort();
       credential.clear();
       setRequest(undefined);
@@ -49,19 +51,25 @@ export function GuestPaymentPage({ credential }: { credential: ReturnType<typeof
       setError('This payment link is invalid or revoked.');
       setLoading(false);
     } else if (credential.token) {
-      void fetchGuestRequest(credential.token, controller.signal).then(value => {
-        if (!controller.signal.aborted) setRequest(value);
+      const refresh = () => void fetchGuestRequest(credential.token, controller.signal).then(value => {
+        if (controller.signal.aborted) return;
+        setRequest(value);
+        setError('');
+        if (value.pollAfterSeconds !== null) timer = setTimeout(refresh, Math.min(2147483647, value.pollAfterSeconds * 1000));
       }).catch(failure => {
         if (controller.signal.aborted) return;
         if (failure instanceof ApiError && failure.problem?.status === 404) {
           credential.clear();
+          setRequest(undefined);
           setError('This payment link is invalid or revoked.');
         } else setError('The payment request could not be loaded. Please try again.');
       }).finally(() => {
         if (!controller.signal.aborted) setLoading(false);
       });
+      refresh();
     }
     return () => {
+      clearTimeout(timer);
       controller.abort();
       window.removeEventListener('pagehide', clear);
       window.removeEventListener('pageshow', restored);
@@ -87,8 +95,15 @@ export function GuestPaymentPage({ credential }: { credential: ReturnType<typeof
         <dt>Payment status</dt><dd>{request.obligationStatus === 'PAID' ? 'Paid' :
           request.obligationStatus === 'CANCELLED' ? 'Cancelled' : 'No accepted payment'}</dd>
       </dl>
-      {request.latestAttempt && <p>Latest attempt: {request.latestAttempt.status}
-        {request.latestAttempt.failureReason && ` · ${request.latestAttempt.failureReason}`}</p>}
+      {request.latestAttempt && <div role="status">
+        <p>Attempt {request.latestAttempt.attemptNumber} · {request.latestAttempt.status}
+          {request.latestAttempt.failureReason && ` · ${request.latestAttempt.failureReason}`}</p>
+        <p>Initiated (UTC) {request.latestAttempt.initiatedAt}</p>
+        <p>Deadline (UTC) {request.latestAttempt.deadlineAt}</p>
+        {request.latestAttempt.resolvedAt && <p>Resolved (UTC) {request.latestAttempt.resolvedAt}</p>}
+        {request.latestAttempt.status === 'PENDING' && <p>Awaiting the recorded attempt outcome. You can reopen the original link later.</p>}
+      </div>}
+      {request.canStartNewAttempt && <p>Simulated payment initiation is currently unavailable.</p>}
     </>}
   </section></AppShell>;
 }

@@ -20,7 +20,14 @@ class GuestSessionFilterTest {
             assertNull(isolated.getSession(false));
             assertThrows(IllegalStateException.class, isolated::getSession);
         });
+        var initiation = new MockHttpServletRequest("POST", "/api/v1/guest/payment-request/attempts");
+        initiation.setSession(session);
+        filter.doFilter(initiation, new MockHttpServletResponse(), (request, response) -> {
+            assertNull(((HttpServletRequest) request).getSession(false));
+        });
         for (var route : new String[][] {
+                {"GET", "/api/v1/guest/payment-request/attempts"},
+                {"POST", "/api/v1/guest/payment-request/attempts/extra"},
                 {"GET", "/api/v1/auth/me"},
                 {"POST", "/api/v1/auth/sign-in"},
                 {"POST", "/api/v1/guest/payment-request"},

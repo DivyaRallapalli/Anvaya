@@ -162,3 +162,11 @@ docker compose down
 ```
 
 This preserves the named data volume. Avoid `docker compose down -v` unless intentionally deleting all local database data.
+
+### Simulated attempt foundation (IMP-014)
+
+Guest initiation and collector attempt history are available through the approved APIs. The guest interface displays and polls existing attempts, with the initiation control gated until IMP-015 delivers durable result processing.
+
+Server-only configuration supports `anvaya.simulation.delay` (default `5s`, between zero and ten minutes), `anvaya.simulation.planned-outcome` (default `SUCCESS`, or `FAILURE` for isolated tests), `anvaya.simulation.timeout-sweep-delay` (default `5s`) and `anvaya.simulation.timeout-batch` (default 100, range 1–500). New-attempt admission uses `anvaya.security.attempt-creation-limit` and `anvaya.security.attempt-creation-window` (default five per obligation per minute). Pending replays use only the regular guest request budget.
+
+Every initiation persists a fixed five-minute deadline and one READY simulation instruction in the same transaction. The bounded timeout scan and authorized status retrieval resolve elapsed pending attempts using PostgreSQL wall-clock time after the relevant business locks. Restarting the service preserves deadlines and work. IMP-015 adds the worker, delivery audit and per-fixture demonstration scenarios.

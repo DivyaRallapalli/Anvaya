@@ -3,6 +3,7 @@ import type { FormEvent } from 'react';
 import type { authClient } from './auth';
 import { PaymentLinkPanel } from './PaymentLinkPanel';
 import { ManualPaymentPanel } from './ManualPaymentPanel';
+import { AttemptHistory } from './AttemptHistory';
 import type { ActivationResult, Draft, Collection, CollectionPage, Preview, Activated, ObligationPage, ObligationDetail, Reconciliation, Totals } from './collections';
 import { clearActivationRecovery, readActivationRecovery, rememberActivation, paymentChannelLabel } from './collections';
 import type { GroupPage } from './groups';
@@ -370,11 +371,7 @@ function ActivatedDashboard({ client, collection, collectorId }: { client: Clien
         {detail.activePayment.paymentDate && <p>Payment date (IST) {detail.activePayment.paymentDate}</p>}
         {(detail.activePayment.externalUpiReference || detail.activePayment.simulatedReference) && <p>Reference {detail.activePayment.externalUpiReference || detail.activePayment.simulatedReference}</p>}
       </div> : <p>No active payment.</p>}
-      <h3>Latest attempt</h3>
-      {detail.latestAttempt ? <div><p>Attempt {detail.latestAttempt.attemptNumber} · {detail.latestAttempt.status}</p>
-        <p>Initiated {detail.latestAttempt.initiatedAt} · Deadline {detail.latestAttempt.deadlineAt}</p>
-        {detail.latestAttempt.resolvedAt && <p>Resolved {detail.latestAttempt.resolvedAt} {detail.latestAttempt.failureReason}</p>}
-      </div> : <p>No payment attempts.</p>}
+      <AttemptHistory key={detail.id} client={client} obligationId={detail.id} latestNumber={detail.latestAttempt?.attemptNumber} />
       <ManualPaymentPanel key={`manual-${detail.id}`} client={client} detail={detail} collectorId={collectorId}
         refresh={async (signal) => {
           const current = await client.getObligation(detail.id, signal);

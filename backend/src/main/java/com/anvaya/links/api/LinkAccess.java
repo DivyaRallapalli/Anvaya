@@ -51,6 +51,9 @@ public interface LinkAccess {
      */
     boolean matches(Scope scope, String token);
 
+    /** Revalidate with obligation and exact link write locks for initiation/timeout. */
+    boolean matchesForUpdate(Scope scope, String token);
+
     /** Recover an owner-authorized exact valid link under the common locks. */
     String recoverShareUrl(Scope scope);
 }

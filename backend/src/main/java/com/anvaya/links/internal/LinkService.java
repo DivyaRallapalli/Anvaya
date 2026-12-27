@@ -138,10 +138,20 @@ class LinkService implements LinkAccess {
     @Override
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public boolean matches(Scope scope, String token) {
+        return matchesLocked(scope, token, false);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean matchesForUpdate(Scope scope, String token) {
+        return matchesLocked(scope, token, true);
+    }
+
+    private boolean matchesLocked(Scope scope, String token, boolean write) {
         byte[] raw = LinkCrypto.parse(token);
         if (raw == null) return false;
         try {
-            return locked(scope, false).filter(PaymentLink::valid)
+            return locked(scope, write).filter(PaymentLink::valid)
                     .filter(link -> MessageDigest.isEqual(link.digest(), LinkCrypto.digest(raw))).isPresent();
         } finally {
             Arrays.fill(raw, (byte) 0);

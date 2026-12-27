@@ -75,7 +75,7 @@ public final class AuthRequestFilter extends OncePerRequestFilter {
                 || operation.matches("(PUT|DELETE) /api/v1/groups/[^/]+/members/[^/]+")
                 || operation.matches("(GET|POST) /api/v1/collections")
                 || operation.matches("GET /api/v1/collections/[^/]+(/preview|/obligations|/reconciliation)?")
-                || operation.matches("GET /api/v1/obligations/[^/]+(/payment-link)?")
+                || operation.matches("GET /api/v1/obligations/[^/]+(/payment-link|/attempts)?")
                 || operation.matches("GET /api/v1/obligations/[^/]+/payments(/[^/]+)?")
                 || operation.matches("POST /api/v1/obligations/[^/]+/(manual-payments|cancel)")
                 || operation.matches("POST /api/v1/obligations/[^/]+/payments/[^/]+/reverse")

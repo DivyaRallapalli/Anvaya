@@ -29,6 +29,7 @@ class ReportingService implements Reporting {
         activated(owner,cycle);
         return reads.list(owner,cycle,page,size,status,asOf.date());
     }
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     public ObligationReads.Detail obligation(long owner,long id) {
         return reads.detail(owner,id,reads.asOf().date()).orElseThrow(() ->
                 new CollectionAccess.Rejection(CollectionAccess.Reason.RESOURCE_NOT_FOUND));

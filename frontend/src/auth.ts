@@ -1,5 +1,5 @@
 import { paymentLink } from './paymentLinks';
-import { activationResult, draft, collection, collectionPage, preview, obligationPage, obligation, obligationDetail, reconciliation, payment, paymentPage, manualPaymentResult } from './collections';
+import { activationResult, draft, collection, collectionPage, preview, obligationPage, obligation, obligationDetail, reconciliation, payment, paymentPage, manualPaymentResult, attemptPage } from './collections';
 import type { Terms, ManualPaymentCommand } from './collections';
 import { group, groupPage, membership } from './groups';
 import { participant, participantPage } from './participants';
@@ -68,6 +68,8 @@ export function authClient(onSessionExpired: () => void) {
       rosterWrite(`/api/v1/obligations/${id}/payment-links/${linkId}/regenerate`, 'POST', paymentLink, signal),
     getObligation: (id: string, signal?: AbortSignal) =>
       request(`/api/v1/obligations/${id}`, { decode: obligationDetail, signal }),
+    listAttempts: (id: string, page: number, signal?: AbortSignal) =>
+      request(`/api/v1/obligations/${id}/attempts?page=${page}&size=25`, { decode: attemptPage, signal }),
     listPayments: (id: string, page: number, signal?: AbortSignal) =>
       request(`/api/v1/obligations/${id}/payments?page=${page}&size=25`, { decode: paymentPage, signal }),
     getPayment: (id: string, paymentId: string, signal?: AbortSignal) =>

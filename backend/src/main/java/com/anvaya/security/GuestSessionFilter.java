@@ -9,11 +9,12 @@ import jakarta.servlet.http.HttpSession;
 import java.io.IOException;
 import org.springframework.web.filter.OncePerRequestFilter;
 
-/** Prevent framework request processing from accessing a collector session on the exact guest read route. */
+/** Prevent framework request processing from accessing a collector session on the exact guest routes. */
 public final class GuestSessionFilter extends OncePerRequestFilter {
     public static boolean matches(HttpServletRequest request) {
-        return "GET".equals(request.getMethod())
-                && (request.getContextPath() + "/api/v1/guest/payment-request").equals(request.getRequestURI());
+        String path = request.getContextPath() + "/api/v1/guest/payment-request";
+        return ("GET".equals(request.getMethod()) && path.equals(request.getRequestURI()))
+                || ("POST".equals(request.getMethod()) && (path + "/attempts").equals(request.getRequestURI()));
     }
 
     @Override

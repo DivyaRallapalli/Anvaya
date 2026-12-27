@@ -111,7 +111,8 @@ class ObligationReadService implements ObligationReads {
                 return new GuestRequest(r.getString("display_name"), shortLabel(r.getString("participant_name_at_issue")),
                         r.getString("collection_title"), r.getString("amount_paise"), "INR",
                         r.getObject("due_date",LocalDate.class), status,
-                        !pending && (status.equals("OUTSTANDING") || status.equals("OVERDUE")),
+                        (attempt == null || "FAILED".equals(attempt.status()) && attempt.attemptNumber() < Integer.MAX_VALUE)
+                                && (status.equals("OUTSTANDING") || status.equals("OVERDUE")),
                         attempt, pending ? 3 : null);
             }).optional();
     }

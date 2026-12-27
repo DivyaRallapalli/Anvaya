@@ -124,8 +124,14 @@ export interface Obligation {
 export interface ObligationPage { items: Obligation[]; page: number; size: number; totalItems: string }
 export interface ObligationDetail extends Obligation {
   activePayment: Payment | null;
-  latestAttempt: { status: string; attemptNumber: number; initiatedAt: string; deadlineAt: string; resolvedAt: string | null; failureReason: string | null } | null;
+  latestAttempt: Attempt | null;
 }
+export interface Attempt {
+  id: string; obligationId: string; status: 'PENDING' | 'SUCCEEDED' | 'FAILED';
+  attemptNumber: number; initiatedAt: string; deadlineAt: string; resolvedAt: string | null;
+  failureReason: string | null; acceptedPaymentId: string | null;
+}
+export interface AttemptPage { items: Attempt[]; page: number; size: number; totalItems: string }
 export interface Reconciliation { collectionId: string; businessDate: string; asOf: string; totals: Totals;
   obligationCounts: Record<Lowercase<ObligationStatus>, number> }
 function totals(value: unknown): Totals {
@@ -166,13 +172,22 @@ export function obligation(value: unknown): Obligation {
 }
 export const obligationPage = (value: unknown): ObligationPage => pageOf(value, obligation);
 const nullableString = (value: unknown) => value === null ? null : string(value);
+export function attempt(value: unknown): Attempt {
+  const data = record(value);
+  const status = data.status;
+  if (status !== 'PENDING' && status !== 'SUCCEEDED' && status !== 'FAILED') throw new Error('Invalid attempt status');
+  const number = count(data.attemptNumber, 2147483647);
+  if (number === 0) throw new Error('Invalid attempt number');
+  return { id: integer(data.id), obligationId: integer(data.obligationId), status, attemptNumber: number,
+    initiatedAt: utcInstant(data.initiatedAt), deadlineAt: utcInstant(data.deadlineAt),
+    resolvedAt: data.resolvedAt === null ? null : utcInstant(data.resolvedAt),
+    failureReason: nullableString(data.failureReason), acceptedPaymentId: data.acceptedPaymentId === null ? null : integer(data.acceptedPaymentId) };
+}
+export const attemptPage = (value: unknown): AttemptPage => pageOf(value, attempt);
 export function obligationDetail(value: unknown): ObligationDetail {
   const data = record(value);
-  const attempt = data.latestAttempt === null ? null : record(data.latestAttempt);
   return { ...obligation(value), activePayment: data.activePayment === null ? null : payment(data.activePayment),
-    latestAttempt: attempt && { status: string(attempt.status), attemptNumber: count(attempt.attemptNumber, 2147483647),
-      initiatedAt: utcInstant(attempt.initiatedAt), deadlineAt: utcInstant(attempt.deadlineAt),
-      resolvedAt: attempt.resolvedAt === null ? null : utcInstant(attempt.resolvedAt), failureReason: nullableString(attempt.failureReason) } };
+    latestAttempt: data.latestAttempt === null ? null : attempt(data.latestAttempt) };
 }
 export function reconciliation(value: unknown): Reconciliation {
   const data = record(value);

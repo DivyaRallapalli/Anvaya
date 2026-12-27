@@ -59,6 +59,8 @@ export interface GuestRequest {
   dueDate: string;
   obligationStatus: string;
   latestAttempt: GuestAttempt | null;
+  canStartNewAttempt: boolean;
+  pollAfterSeconds: number | null;
 }
 
 function guestRequest(value: unknown): GuestRequest {
@@ -78,7 +80,10 @@ function guestRequest(value: unknown): GuestRequest {
       resolvedAt: attempt.resolvedAt === null ? null : utcInstant(attempt.resolvedAt),
       failureReason: attempt.failureReason === null ? null : string(attempt.failureReason) };
   }
-  return { collectorDisplayName: string(data.collectorDisplayName), participantLabel: string(data.participantLabel),
+  const pollAfterSeconds = data.pollAfterSeconds;
+  if (pollAfterSeconds !== null && (typeof pollAfterSeconds !== 'number' ||
+      !Number.isSafeInteger(pollAfterSeconds) || pollAfterSeconds < 1 || pollAfterSeconds > 2147483647)) throw new Error('Invalid polling hint');
+  return { canStartNewAttempt: data.canStartNewAttempt, pollAfterSeconds, collectorDisplayName: string(data.collectorDisplayName), participantLabel: string(data.participantLabel),
     collectionTitle: string(data.collectionTitle), amountPaise: string(data.amountPaise), dueDate: istDate(data.dueDate),
     obligationStatus: status, latestAttempt };
 }

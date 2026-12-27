@@ -1,6 +1,9 @@
 package com.anvaya.web;
 
 import com.anvaya.collections.api.CollectionAccess;
+import com.anvaya.application.AttemptTransactions;
+import com.anvaya.obligations.api.Attempts;
+import com.anvaya.obligations.api.ObligationLinkAccess;
 import com.anvaya.config.http.*;
 import com.anvaya.obligations.api.ObligationReads;
 import com.anvaya.reconciliation.api.Reporting;
@@ -17,9 +20,16 @@ import static com.anvaya.web.ParticipantController.*;
 class ReportingController {
     private final Reporting reporting;
     private final Problems problems;
-    ReportingController(Reporting reporting, Problems problems) {
+    private final Attempts attempts;
+    private final ObligationLinkAccess obligations;
+    private final AttemptTransactions transactions;
+    ReportingController(Reporting reporting, Problems problems, Attempts attempts,
+                        ObligationLinkAccess obligations, AttemptTransactions transactions) {
         this.reporting=reporting;
         this.problems=problems;
+        this.attempts=attempts;
+        this.obligations=obligations;
+        this.transactions=transactions;
     }
     @GetMapping("/collections/{c}/obligations")
     ObligationReads.Page listObligations(@PathVariable String c,HttpServletRequest request) throws IOException {
@@ -40,8 +50,29 @@ class ReportingController {
     ObligationReads.Detail getObligation(@PathVariable String o,HttpServletRequest request) throws IOException {
         noQuery(request);
         emptyBody(request);
-        return reporting.obligation(owner(),id(o));
+        long owner=owner(), obligation=id(o);
+        return transactions.execute(() -> {
+            resolve(owner, obligation);
+            return reporting.obligation(owner,obligation);
+        });
     }
+    @GetMapping("/obligations/{o}/attempts")
+    Attempts.Page listAttempts(@PathVariable String o,HttpServletRequest request) throws IOException {
+        emptyBody(request);
+        var pagination=ApiValues.Pagination.fromQuery(request.getParameterMap(),Set.of());
+        long owner=owner(), obligation=id(o);
+        return transactions.execute(() -> {
+            resolve(owner, obligation);
+            return attempts.list(owner, obligation, pagination.page(), pagination.size());
+        });
+    }
+
+    private void resolve(long owner, long obligation) {
+        if (!obligations.lockOwned(owner, obligation, true))
+            throw new CollectionAccess.Rejection(CollectionAccess.Reason.RESOURCE_NOT_FOUND);
+        attempts.resolveLatest(owner, obligation);
+    }
+
     @ExceptionHandler(CollectionAccess.Rejection.class)
     ResponseEntity<Problems.Problem> rejected(CollectionAccess.Rejection failure,HttpServletRequest request) {
         return problems.response(request,Problems.Code.valueOf(failure.reason().name()),List.of());

@@ -158,6 +158,10 @@ class LinkPostgreSqlIT {
         assertEquals(LinkAccess.Reason.RESOURCE_NOT_FOUND,
                 assertThrows(LinkAccess.Rejection.class, () -> links.recoverShareUrl(wrongOwner)).reason());
         assertFalse(links.matches(new Scope(debt.owner(), debt.obligation(), other.linkId()), token));
+        assertTrue(links.retryIssuance(() -> links.matchesForUpdate(scope, token)));
+        assertFalse(links.retryIssuance(() -> links.matchesForUpdate(other, token)));
+        assertFalse(links.retryIssuance(() -> links.matchesForUpdate(wrongOwner, token)));
+        assertFalse(links.retryIssuance(() -> links.matchesForUpdate(new Scope(debt.owner(), debt.obligation(), other.linkId()), token)));
         assertTrue(links.discover(token + "=").isEmpty());
         assertTrue(Arrays.equals(LinkCrypto.digest(LinkCrypto.parse(token)), bytes(scope, "token_digest")));
         assertEquals(61, bytes(scope, "token_ciphertext").length);
