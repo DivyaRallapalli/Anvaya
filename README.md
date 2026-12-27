@@ -163,10 +163,39 @@ docker compose down
 
 This preserves the named data volume. Avoid `docker compose down -v` unless intentionally deleting all local database data.
 
-### Simulated attempt foundation (IMP-014)
+### Durable simulated payments (IMP-015)
 
-Guest initiation and collector attempt history are available through the approved APIs. The guest interface displays and polls existing attempts, with the initiation control gated until IMP-015 delivers durable result processing.
+The guest page starts the full issued amount, displays the original attempt deadline, and retrieves authoritative pending and terminal status. After a recorded failure, choose **Retry simulated payment** to start a distinct attempt. The collector can refresh financial details, review attempt and result delivery history, and see simulated receipts in normal reconciliation. No real money is transferred.
 
-Server-only configuration supports `anvaya.simulation.delay` (default `5s`, between zero and ten minutes), `anvaya.simulation.planned-outcome` (default `SUCCESS`, or `FAILURE` for isolated tests), `anvaya.simulation.timeout-sweep-delay` (default `5s`) and `anvaya.simulation.timeout-batch` (default 100, range 1–500). New-attempt admission uses `anvaya.security.attempt-creation-limit` and `anvaya.security.attempt-creation-window` (default five per obligation per minute). Pending replays use only the regular guest request budget.
+Each initiation commits an attempt and its stable result UUID and planned outcome together. The worker claims one eligible instruction using `FOR UPDATE SKIP LOCKED`, commits the claim, then delivers the persisted result under the obligation and attempt locks. It records the disposition and any accepted payment in one business transaction. Conditional acknowledgment requires the current claim token and unexpired lease. If the process stops after financial commit, redelivery preserves the terminal attempt and adds an independent audit occurrence. An interrupted financial transaction rolls back in full.
 
-Every initiation persists a fixed five-minute deadline and one READY simulation instruction in the same transaction. The bounded timeout scan and authorized status retrieval resolve elapsed pending attempts using PostgreSQL wall-clock time after the relevant business locks. Restarting the service preserves deadlines and work. IMP-015 adds the worker, delivery audit and per-fixture demonstration scenarios.
+Server-side configuration (Spring property names, configurable via the corresponding environment variables):
+
+| Property | Default / policy |
+|---|---|
+| `anvaya.simulation.delay` | `5s` (0–10 minutes), independent of the fixed five-minute business deadline |
+| `anvaya.simulation.planned-outcome` | `SUCCESS` (use `FAILURE` only in isolated tests) |
+| `anvaya.simulation.poll-delay` | `1s`, one claim per poll |
+| `anvaya.simulation.lease` | `30s` (positive, at most 10 minutes) |
+| `anvaya.simulation.maximum-claims` | 5 (1–20); technical backoff 2, 4, 8, 16 seconds capped at 16 with up to 250 ms jitter |
+| `anvaya.simulation.recovery-delay` / `recovery-batch` | `5s` / 100 (1–500) |
+| `anvaya.simulation.timeout-sweep-delay` / `timeout-batch` | `5s` / 100 (1–500) |
+| `anvaya.simulation.worker-enabled` | `true`; isolated tests can disable the scheduled worker for controlled transaction barriers |
+
+New-attempt admission remains five per obligation per minute by default. Pending replays consume the ordinary guest request budget. The timeout sweep and authorized status reads use post-lock PostgreSQL wall-clock time. Recovery reschedules expired claims or retains an EXHAUSTED record with a safe diagnostic code, without revising the business deadline. Exhausted work requires operator investigation; do not alter accepted financial facts or reset deadlines. The worker uses bounded event/disposition counters, queue depth and oldest-ready age gauges, and delay/processing timers in Micrometer and structured lifecycle logs. Management exposure remains restricted to health. Operational metrics collection and alerting infrastructure are planned for release preparation.
+
+#### Isolated deterministic demo
+
+Use a fresh, separately provisioned fictional PostgreSQL database and external keyring, following the Compose/provisioning instructions above with a unique Compose project and database port. Enable the `demo` profile only in this isolated environment. To seed a collector with two issued obligations on the first startup, set a strong fictional password in the environment and run:
+
+```sh
+# Set ANVAYA_DB_URL, runtime/migration credentials, link keyring and public origin for the isolated database.
+# Set ANVAYA_DEMO_PASSWORD from a private local environment before the following command.
+cd backend
+./mvnw spring-boot:run -Dspring-boot.run.profiles=local,demo \
+  -Dspring-boot.run.arguments=--anvaya.demo.seed=true
+```
+
+Run `npm run dev` in `frontend/`. Sign in as `simulation-demo@example.test` with the chosen demo password. Open **Simulation demonstration** and use the normal collector copy-link action for **Successful Payment** and **Failure Retry**. Start each simulated payment through its private guest link. The first succeeds on attempt 1 and the second fails on attempt 1, then succeeds on deliberate attempt 2. This server-only demo policy uses the immutable issued collection title and participant name, with the allocated attempt number. No scenario selection is available to the guest. The planned outcome is persisted at initiation and stays stable on technical retries. The demo policy is disabled when the `prod` profile is active.
+
+On subsequent starts with the same database use `local,demo` without `--anvaya.demo.seed=true` to retain existing demo obligations and work. The seed is a one-time setup on a fresh database. To repeat a completed demonstration, issue a fresh collection titled `Simulation demonstration` from the same fictional roster through normal collector actions. For the packaged artifact use `--spring.profiles.active=local,demo` and the same isolated configuration. To run the real browser demo checks, use `ANVAYA_LIVE_TEST=1 ANVAYA_DEMO_TEST=1 npm --prefix frontend run test:e2e -- --workers=1` (plus `ANVAYA_PACKAGED_TEST=1` against the combined artifact).

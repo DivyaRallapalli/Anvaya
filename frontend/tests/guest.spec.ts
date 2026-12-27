@@ -58,7 +58,7 @@ test('private guest credential is stripped, memory-only and recoverable by reope
 });
 
 
-test('guest polls recorded pending status and presents timeout without a payment action', async ({ page }) => {
+test('guest polls recorded pending status and presents timeout with deliberate retry', async ({ page }) => {
   const token = randomBytes(32).toString('base64url');
   const base = process.env.ANVAYA_PACKAGED_TEST === '1'
     ? `http://127.0.0.1:${process.env.ANVAYA_LOCAL_API_PORT ?? '8080'}` : '';
@@ -82,7 +82,7 @@ test('guest polls recorded pending status and presents timeout without a payment
   await expect(page.getByText('Attempt 1 · FAILED · TIMEOUT')).toBeVisible({ timeout: 7000 });
   await expect(page.getByText(`Deadline (UTC) ${deadline}`)).toBeVisible();
   await expect(page.getByText('No accepted payment')).toBeVisible();
-  await expect(page.getByText('Simulated payment initiation is currently unavailable.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Retry simulated payment' })).toBeVisible();
   expect(calls).toBe(2);
   expect(await page.evaluate(() => !location.hash && localStorage.length === 0 && sessionStorage.length === 0)).toBe(true);
 });

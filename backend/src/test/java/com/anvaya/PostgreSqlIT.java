@@ -31,8 +31,8 @@ import static org.assertj.core.api.Assertions.catchThrowableOfType;
 @Testcontainers
 @ActiveProfiles("test")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
-        "anvaya.security.register-ip-limit=40", "anvaya.security.auth-ip-limit=200",
-        "anvaya.security.sign-in-ip-limit=45", "anvaya.simulation.timeout-sweep-delay=1h"
+        "anvaya.security.register-ip-limit=80", "anvaya.security.auth-ip-limit=400",
+        "anvaya.security.sign-in-ip-limit=90", "anvaya.simulation.timeout-sweep-delay=1h"
 })
 @org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc(
         print = org.springframework.boot.test.autoconfigure.web.servlet.MockMvcPrint.NONE)
@@ -728,9 +728,8 @@ class PostgreSqlIT {
         assertReport(fixture, "200", "100", "100", "0", "100", "50.00");
     }
 
-    private List<org.springframework.http.ResponseEntity<String>> orderedCorrectionRace(ActivationFixture fixture, Object obligation,
-            java.util.concurrent.Callable<org.springframework.http.ResponseEntity<String>> first,
-            java.util.concurrent.Callable<org.springframework.http.ResponseEntity<String>> second) throws Exception {
+    private <T> List<T> orderedCorrectionRace(ActivationFixture fixture, Object obligation,
+            java.util.concurrent.Callable<T> first, java.util.concurrent.Callable<T> second) throws Exception {
         try (var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
              var gate = source(postgres.getDatabaseName(), MIGRATION, MIGRATION_PASSWORD).getConnection()) {
             gate.setAutoCommit(false);
@@ -969,6 +968,286 @@ class PostgreSqlIT {
                   deadline_at=statement_timestamp()-interval '1 minute'
                 where obligation_id=? and attempt_number=?
                 """, row.get("id"), number);
+    }
+
+    @Autowired com.anvaya.obligations.api.SimulationResults simulationResults;
+
+    private com.anvaya.obligations.api.SimulationResults.Delivery delivery(ActivationFixture fixture, Map<String,Object> row, int number) {
+        var work = attemptWork(row, number);
+        var result = new com.anvaya.obligations.api.SimulationResults.Result((UUID)work.get("result_id"),
+                com.anvaya.obligations.api.SimulationResults.Outcome.valueOf((String)work.get("planned_outcome")));
+        return new com.anvaya.obligations.api.SimulationResults.Delivery(fixture.owner(), ((Number)work.get("id")).longValue(), result, result);
+    }
+
+    @Test
+    void imp015QueueRecovery() throws Exception {
+        var fixture = activationFixture(1, "100", "2099-01-01");
+        assertThat(activate(fixture, "0").getStatusCode().value()).isEqualTo(200);
+        var row = issuance(fixture).getFirst();
+        assertThat(initiate(linkToken(fixture, row), FIRST_ATTEMPT, null).getStatusCode().value()).isEqualTo(202);
+        com.anvaya.simulation.internal.QueueChecks.recover(serverContext, jdbc, delivery(fixture, row, 1).attempt(), simulationResults);
+        assertReport(fixture, "100", "100", "0", "0", "0", "100.00");
+    }
+
+    @Test
+    void imp015WorkerRetriesAtomicRollback() throws Exception {
+        var fixture = activationFixture(1, "100", "2099-01-01");
+        assertThat(activate(fixture, "0").getStatusCode().value()).isEqualTo(200);
+        var row = issuance(fixture).getFirst();
+        assertThat(initiate(linkToken(fixture, row), FIRST_ATTEMPT, null).getStatusCode().value()).isEqualTo(202);
+        var original = attemptWork(row, 1);
+        long attempt = delivery(fixture, row, 1).attempt();
+        var migration = migrationJdbc(postgres.getDatabaseName());
+        migration.execute("""
+                create function imp015_worker_fail() returns trigger language plpgsql as $fixture$
+                begin raise exception 'Fictional worker audit interruption' using errcode='23514'; end $fixture$
+                """);
+        try {
+            migration.execute("create trigger imp015_worker_fail after insert on result_delivery for each row when (new.attempt_id="
+                    + attempt + ") execute function imp015_worker_fail()");
+            com.anvaya.simulation.internal.QueueChecks.processOnce(serverContext, jdbc, attempt);
+            var failed = attemptWork(row, 1);
+            assertThat(failed.get("status")).isEqualTo("PENDING");
+            assertThat(failed.get("state")).isEqualTo("READY");
+            assertThat(failed.get("last_error_code")).isEqualTo("PROCESSING_FAILURE");
+            assertThat(jdbc.queryForObject("select count(*) from payment_record where attempt_id=?", Long.class, attempt)).isZero();
+            assertThat(jdbc.queryForObject("select count(*) from result_delivery where attempt_id=?", Long.class, attempt)).isZero();
+        } finally {
+            migration.execute("drop trigger if exists imp015_worker_fail on result_delivery");
+            migration.execute("drop function imp015_worker_fail()");
+        }
+        com.anvaya.simulation.internal.QueueChecks.processOnce(serverContext, jdbc, attempt);
+        var recovered = attemptWork(row, 1);
+        assertThat(recovered.get("state")).isEqualTo("COMPLETED");
+        assertThat(recovered.get("status")).isEqualTo("SUCCEEDED");
+        assertThat(recovered.get("claim_count")).isEqualTo(2);
+        assertThat(recovered.get("result_id")).isEqualTo(original.get("result_id"));
+        assertThat(recovered.get("planned_outcome")).isEqualTo(original.get("planned_outcome"));
+        assertThat(recovered.get("deadline_at")).isEqualTo(original.get("deadline_at"));
+        assertReport(fixture, "100", "100", "0", "0", "0", "100.00");
+    }
+
+    @Test
+    void imp015ConcurrentWorkerClaims() throws Exception {
+        var fixture = activationFixture(2, "100", "2099-01-01");
+        assertThat(activate(fixture, "0").getStatusCode().value()).isEqualTo(200);
+        var rows = issuance(fixture);
+        for (var row : rows) assertThat(initiate(linkToken(fixture, row), FIRST_ATTEMPT, null).getStatusCode().value()).isEqualTo(202);
+        com.anvaya.simulation.internal.QueueChecks.concurrentClaims(serverContext, jdbc,
+                delivery(fixture, rows.getFirst(), 1).attempt(), delivery(fixture, rows.getLast(), 1).attempt(), simulationResults);
+        assertReport(fixture, "200", "200", "0", "0", "0", "100.00");
+    }
+
+    @Test
+    void imp015ExhaustionAndRestart() throws Exception {
+        var fixture = activationFixture(2, "100", "2099-01-01");
+        assertThat(activate(fixture, "0").getStatusCode().value()).isEqualTo(200);
+        var rows = issuance(fixture);
+        for (var row : rows) assertThat(initiate(linkToken(fixture, row), FIRST_ATTEMPT, null).getStatusCode().value()).isEqualTo(202);
+        var first = attemptWork(rows.getFirst(), 1);
+        com.anvaya.simulation.internal.QueueChecks.exhaust(serverContext, jdbc, delivery(fixture, rows.getFirst(), 1).attempt());
+        assertThat(attemptWork(rows.getFirst(), 1).get("deadline_at")).isEqualTo(first.get("deadline_at"));
+        var second = attemptWork(rows.getLast(), 1);
+        com.anvaya.simulation.internal.QueueChecks.abandon(serverContext, jdbc, delivery(fixture, rows.getLast(), 1).attempt());
+        var properties = new java.util.HashMap<String,Object>();
+        for (String key : List.of("spring.datasource.url", "spring.datasource.username", "spring.datasource.password",
+                "spring.liquibase.user", "spring.liquibase.password", "anvaya.links.active-key-id", "anvaya.links.key-file"))
+            properties.put(key, serverContext.getEnvironment().getRequiredProperty(key));
+        properties.put("server.port", "0");
+        properties.put("management.server.port", "0");
+        properties.put("anvaya.simulation.worker-enabled", "true");
+        properties.put("anvaya.simulation.poll-delay", "50ms");
+        properties.put("anvaya.simulation.recovery-delay", "50ms");
+        properties.put("anvaya.simulation.timeout-sweep-delay", "1h");
+        try (var restarted = new org.springframework.boot.builder.SpringApplicationBuilder(AnvayaApplication.class)
+                .profiles("test").initializers(context -> context.getEnvironment().getPropertySources().addFirst(
+                        new org.springframework.core.env.MapPropertySource("isolated-worker-recovery", properties))).run()) {
+            long end = System.nanoTime() + java.time.Duration.ofSeconds(15).toNanos();
+            while (!"COMPLETED".equals(attemptWork(rows.getLast(), 1).get("state")) && System.nanoTime() < end) Thread.sleep(50);
+            var recovered = attemptWork(rows.getLast(), 1);
+            assertThat(recovered.get("state")).isEqualTo("COMPLETED");
+            assertThat(recovered.get("status")).isEqualTo("SUCCEEDED");
+            assertThat(recovered.get("deadline_at")).isEqualTo(second.get("deadline_at"));
+            assertThat(recovered.get("result_id")).isEqualTo(second.get("result_id"));
+        }
+        assertReport(fixture, "200", "100", "100", "0", "0", "50.00");
+    }
+
+    @Test
+    void imp015ResultDeadlineAndLateRetry() throws Exception {
+        var fixture = activationFixture(3, "100", "2099-01-01");
+        assertThat(activate(fixture, "0").getStatusCode().value()).isEqualTo(200);
+        var rows = issuance(fixture);
+        for (var row : rows) assertThat(initiate(linkToken(fixture, row), FIRST_ATTEMPT, null).getStatusCode().value()).isEqualTo(202);
+        var first = rows.getFirst();
+        var original = delivery(fixture, first, 1);
+        var migration = migrationJdbc(postgres.getDatabaseName());
+        migration.update("""
+                update payment_attempt set initiated_at=statement_timestamp()-interval '297 seconds',
+                    deadline_at=statement_timestamp()+interval '3 seconds' where id=?
+                """, original.attempt());
+        try (var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
+             var gate = source(postgres.getDatabaseName(), MIGRATION, MIGRATION_PASSWORD).getConnection()) {
+            gate.setAutoCommit(false);
+            try (var lock = gate.prepareStatement("select id from payment_obligation where id=? for update")) {
+                lock.setObject(1, first.get("id")); lock.executeQuery().close();
+            }
+            try {
+                var pending = executor.submit(() -> simulationResults.deliver(original));
+                awaitFinancialWaiters("%payment_obligation%for%update%", 1);
+                assertThat(jdbc.queryForObject("select deadline_at>clock_timestamp() from payment_attempt where id=?", Boolean.class, original.attempt())).isTrue();
+                while (jdbc.queryForObject("select deadline_at>clock_timestamp() from payment_attempt where id=?", Boolean.class, original.attempt())) Thread.sleep(20);
+                gate.commit();
+                assertThat(pending.get(30, java.util.concurrent.TimeUnit.SECONDS).name()).isEqualTo("TIMED_OUT");
+            } finally { gate.rollback(); }
+        }
+        var second = rows.get(1);
+        var secondOriginal = delivery(fixture, second, 1);
+        expireAttempt(second, 1);
+        String secondToken = linkToken(fixture, second);
+        assertThat(json.readTree(guest(secondToken, null).getBody()).get("latestAttempt").get("failureReason").asText()).isEqualTo("TIMEOUT");
+        assertThat(initiate(secondToken, "{\"expectedLatestAttemptNumber\":1}", null).getStatusCode().value()).isEqualTo(202);
+        assertThat(simulationResults.deliver(delivery(fixture, second, 2)).name()).isEqualTo("ACCEPTED_SUCCESS");
+        assertThat(simulationResults.deliver(secondOriginal).name()).isEqualTo("PRESERVED_TERMINAL");
+        assertThat(jdbc.queryForObject("select classification from result_delivery where attempt_id=?", String.class, secondOriginal.attempt())).isEqualTo("LATE");
+        var third = delivery(fixture, rows.getLast(), 1);
+        migration.update("""
+                update payment_attempt set initiated_at=statement_timestamp()-interval '296 seconds',
+                    deadline_at=statement_timestamp()+interval '4 seconds' where id=?
+                """, third.attempt());
+        try (var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
+             var gate = source(postgres.getDatabaseName(), MIGRATION, MIGRATION_PASSWORD).getConnection()) {
+            gate.setAutoCommit(false);
+            try (var lock = gate.createStatement()) { lock.execute("lock table result_delivery in share mode"); }
+            try {
+                var success = executor.submit(() -> simulationResults.deliver(third));
+                awaitFinancialWaiters("%insert into result_delivery%", 1);
+                assertThat(jdbc.queryForObject("select deadline_at>clock_timestamp() from payment_attempt where id=?", Boolean.class, third.attempt())).isTrue();
+                while (jdbc.queryForObject("select deadline_at>clock_timestamp() from payment_attempt where id=?", Boolean.class, third.attempt())) Thread.sleep(20);
+                gate.commit();
+                assertThat(success.get(30, java.util.concurrent.TimeUnit.SECONDS).name()).isEqualTo("ACCEPTED_SUCCESS");
+            } finally { gate.rollback(); }
+        }
+        assertThat(attemptWork(rows.getLast(), 1).get("status")).isEqualTo("SUCCEEDED");
+        assertReport(fixture, "300", "200", "100", "0", "0", "66.67");
+    }
+
+    @Test
+    void imp015FinancialWinningOrders() throws Exception {
+        var fixture = activationFixture(7, "100", "2099-01-01");
+        assertThat(activate(fixture, "0").getStatusCode().value()).isEqualTo(200);
+        var rows = issuance(fixture);
+        for (var row : rows) assertThat(initiate(linkToken(fixture, row), FIRST_ATTEMPT, null).getStatusCode().value()).isEqualTo(202);
+        var cash = manualCommand(UUID.randomUUID(), "MANUAL_CASH", "100", "2020-01-01", null);
+        for (int index = 0; index < 2; index++) {
+            var row = rows.get(index);
+            var result = delivery(fixture, row, 1);
+            java.util.concurrent.Callable<String> payment = () -> Integer.toString(confirm(fixture, debtPath(row), withNewManualIdentity(cash)).getStatusCode().value());
+            java.util.concurrent.Callable<String> simulated = () -> simulationResults.deliver(result).name();
+            assertThat(orderedCorrectionRace(fixture, row.get("id"), index == 0 ? payment : simulated, index == 0 ? simulated : payment))
+                    .containsExactlyElementsOf(index == 0 ? List.of("201", "REJECTED_PAID") : List.of("ACCEPTED_SUCCESS", "409"));
+        }
+        for (int index = 2; index < 4; index++) {
+            var row = rows.get(index);
+            var result = delivery(fixture, row, 1);
+            java.util.concurrent.Callable<String> cancel = () -> Integer.toString(correct(fixture, debtPath(row) + "/cancel", "Fictional cancellation").getStatusCode().value());
+            java.util.concurrent.Callable<String> simulated = () -> simulationResults.deliver(result).name();
+            assertThat(orderedCorrectionRace(fixture, row.get("id"), index == 2 ? cancel : simulated, index == 2 ? simulated : cancel))
+                    .containsExactlyElementsOf(index == 2 ? List.of("200", "REJECTED_CANCELLED") : List.of("ACCEPTED_SUCCESS", "409"));
+        }
+        for (int index = 4; index < 6; index++) {
+            var row = rows.get(index);
+            var result = delivery(fixture, row, 1);
+            java.util.concurrent.Callable<String> revoke = () -> Integer.toString(authHttp(debtPath(row) + "/payment-links/" + row.get("link_id") + "/revoke",
+                    org.springframework.http.HttpMethod.POST, fixture.session(), null, origin()).getStatusCode().value());
+            java.util.concurrent.Callable<String> simulated = () -> simulationResults.deliver(result).name();
+            assertThat(orderedCorrectionRace(fixture, row.get("id"), index == 4 ? revoke : simulated, index == 4 ? simulated : revoke))
+                    .containsExactlyElementsOf(index == 4 ? List.of("200", "ACCEPTED_SUCCESS") : List.of("ACCEPTED_SUCCESS", "200"));
+        }
+        var last = rows.getLast();
+        var manual = confirm(fixture, debtPath(last), withNewManualIdentity(cash));
+        assertThat(manual.getStatusCode().value()).isEqualTo(201);
+        String paymentId = json.readTree(manual.getBody()).get("id").asText();
+        assertThat(correct(fixture, debtPath(last) + "/payments/" + paymentId + "/reverse", "Fictional reversal").getStatusCode().value()).isEqualTo(200);
+        assertThat(simulationResults.deliver(delivery(fixture, last, 1)).name()).isEqualTo("ACCEPTED_SUCCESS");
+        assertReport(fixture, "600", "600", "0", "0", "100", "100.00");
+    }
+
+    @Test
+    void imp015ResultsAndAudit() throws Exception {
+        var fixture = activationFixture(5, "100", "2020-01-01");
+        assertThat(activate(fixture, "0").getStatusCode().value()).isEqualTo(200);
+        var rows = issuance(fixture);
+        for (var row : rows) assertThat(initiate(linkToken(fixture, row), FIRST_ATTEMPT, null).getStatusCode().value()).isEqualTo(202);
+        var first = delivery(fixture, rows.get(0), 1);
+        try (var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
+             var gate = source(postgres.getDatabaseName(), MIGRATION, MIGRATION_PASSWORD).getConnection()) {
+            gate.setAutoCommit(false);
+            try (var lock = gate.prepareStatement("select id from payment_obligation where id=? for update")) {
+                lock.setObject(1, rows.get(0).get("id")); lock.executeQuery().close();
+            }
+            try {
+                var a = executor.submit(() -> simulationResults.deliver(first));
+                var b = executor.submit(() -> simulationResults.deliver(first));
+                awaitFinancialWaiters("%payment_obligation%for%update%", 2);
+                gate.commit();
+                assertThat(List.of(a.get(30, java.util.concurrent.TimeUnit.SECONDS).name(), b.get(30, java.util.concurrent.TimeUnit.SECONDS).name()))
+                        .containsExactlyInAnyOrder("ACCEPTED_SUCCESS", "PRESERVED_TERMINAL");
+            } finally { gate.rollback(); }
+        }
+        var conflict = new com.anvaya.obligations.api.SimulationResults.Delivery(first.owner(), first.attempt(), first.canonical(),
+                new com.anvaya.obligations.api.SimulationResults.Result(first.canonical().id(), com.anvaya.obligations.api.SimulationResults.Outcome.FAILURE));
+        assertThat(simulationResults.deliver(conflict).name()).isEqualTo("PRESERVED_TERMINAL");
+        String history = debtPath(rows.get(0)) + "/attempts/" + first.attempt() + "/deliveries";
+        var get = org.springframework.http.HttpMethod.GET;
+        var historyResponse = authHttp(history, get, fixture.session(), null, null);
+        assertThat(historyResponse.getStatusCode().value()).isEqualTo(200);
+        var page = json.readTree(historyResponse.getBody());
+        assertThat(page.get("totalItems").asText()).isEqualTo("3");
+        assertThat(page.get("items").get(0).get("classification").asText()).isEqualTo("CONFLICTING");
+        assertThat(page.get("items").get(1).get("classification").asText()).isEqualTo("DUPLICATE");
+        problem(authHttp(history, get, participantCollector(), null, null), 404, "RESOURCE_NOT_FOUND");
+        problem(authHttp(history, get, null, null, null), 401, "AUTHENTICATION_REQUIRED");
+        problem(authHttp(history, org.springframework.http.HttpMethod.POST, fixture.session(), Map.of(), origin()), 403, "FORBIDDEN");
+        problem(authHttp(debtPath(rows.get(1)) + "/attempts/" + first.attempt() + "/deliveries", get, fixture.session(), null, null), 404, "RESOURCE_NOT_FOUND");
+        problem(authHttp(history + "?size=101", get, fixture.session(), null, null), 400, "MALFORMED_REQUEST");
+        var manual = manualCommand(UUID.randomUUID(), "MANUAL_CASH", "100", "2020-01-01", null);
+        problem(confirm(fixture, debtPath(rows.get(0)), manual), 409, "ALREADY_PAID");
+        assertThat(confirm(fixture, debtPath(rows.get(1)), withNewManualIdentity(manual)).getStatusCode().value()).isEqualTo(201);
+        var paid = delivery(fixture, rows.get(1), 1);
+        assertThat(simulationResults.deliver(paid).name()).isEqualTo("REJECTED_PAID");
+        assertThat(simulationResults.deliver(paid).name()).isEqualTo("PRESERVED_TERMINAL");
+        assertThat(jdbc.queryForObject("select classification from result_delivery where attempt_id=? order by id desc limit 1", String.class, paid.attempt())).isEqualTo("DUPLICATE");
+        String acceptedId = jdbc.queryForObject("select id from payment_record where attempt_id=?", String.class, first.attempt());
+        problem(correct(fixture, debtPath(rows.get(0)) + "/payments/" + acceptedId + "/reverse", "Fictional correction"), 409, "PAYMENT_NOT_REVERSIBLE");
+        assertThat(correct(fixture, debtPath(rows.get(2)) + "/cancel", "Fictional cancellation").getStatusCode().value()).isEqualTo(200);
+        assertThat(simulationResults.deliver(delivery(fixture, rows.get(2), 1)).name()).isEqualTo("REJECTED_CANCELLED");
+        expireAttempt(rows.get(3), 1);
+        var late = delivery(fixture, rows.get(3), 1);
+        assertThat(simulationResults.deliver(late).name()).isEqualTo("TIMED_OUT");
+        assertThat(initiate(linkToken(fixture, rows.get(3)), "{\"expectedLatestAttemptNumber\":1}", null).getStatusCode().value()).isEqualTo(202);
+        assertThat(simulationResults.deliver(delivery(fixture, rows.get(3), 2)).name()).isEqualTo("ACCEPTED_SUCCESS");
+        assertThat(simulationResults.deliver(late).name()).isEqualTo("PRESERVED_TERMINAL");
+        var last = delivery(fixture, rows.get(4), 1);
+        var migration = migrationJdbc(postgres.getDatabaseName());
+        migration.execute("""
+                create function imp015_fail_audit() returns trigger language plpgsql as $fixture$
+                begin raise exception 'Fictional audit interruption' using errcode='23514'; end $fixture$
+                """);
+        try {
+            migration.execute("create trigger imp015_fail_audit after insert on result_delivery for each row when (new.attempt_id="
+                    + last.attempt() + ") execute function imp015_fail_audit()");
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> simulationResults.deliver(last)).isInstanceOf(DataAccessException.class);
+            assertThat(attemptWork(rows.get(4), 1).get("status")).isEqualTo("PENDING");
+            assertThat(jdbc.queryForObject("select count(*) from payment_record where attempt_id=?", Long.class, last.attempt())).isZero();
+        } finally {
+            migration.execute("drop trigger if exists imp015_fail_audit on result_delivery");
+            migration.execute("drop function imp015_fail_audit()");
+        }
+        var failure = new com.anvaya.obligations.api.SimulationResults.Delivery(last.owner(), last.attempt(), last.canonical(),
+                new com.anvaya.obligations.api.SimulationResults.Result(last.canonical().id(), com.anvaya.obligations.api.SimulationResults.Outcome.FAILURE));
+        assertThat(simulationResults.deliver(failure).name()).isEqualTo("ACCEPTED_FAILURE");
+        assertReport(fixture, "400", "300", "100", "100", "100", "75.00");
     }
 
     @Test
@@ -2006,9 +2285,10 @@ class PostgreSqlIT {
         var throttled = authHttp("sign-in", post, session, Map.of("email", email, "password", "invalid"), origin());
         problem(throttled, 429, "RATE_LIMIT_EXCEEDED");
         assertThat(Long.parseLong(throttled.getHeaders().getFirst("Retry-After"))).isBetween(1L, 900L);
-        // Isolated IP fixture; exhaust the configured 40-request integration-test registration budget.
+        // Isolated IP fixture; exhaust the configured integration-test registration budget.
         // Arbitrary forwarded headers must not create new buckets.
-        for (int i = 0; i < 40; i++) {
+        int registrationBudget = serverContext.getEnvironment().getRequiredProperty("anvaya.security.register-ip-limit", Integer.class);
+        for (int i = 0; i < registrationBudget; i++) {
             mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(AUTH + "register")
                     .with(request -> { request.setRemoteAddr("192.0.2.41"); return request; })
                     .header("Origin", "http://localhost").header("X-Forwarded-For", "198.51.100." + i))

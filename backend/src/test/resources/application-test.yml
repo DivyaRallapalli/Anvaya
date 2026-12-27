@@ -5,5 +5,7 @@ management:
   server:
     port: 0
 anvaya:
+  simulation:
+    worker-enabled: false
   links:
     public-origin: https://example.invalid

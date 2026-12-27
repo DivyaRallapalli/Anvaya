@@ -183,7 +183,7 @@
     "id": "listDeliveries",
     "method": "GET",
     "path": "/api/v1/obligations/{o}/attempts/{a}/deliveries",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "getPaymentLink",

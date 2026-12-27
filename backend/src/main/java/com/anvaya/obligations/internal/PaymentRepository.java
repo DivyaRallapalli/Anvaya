@@ -91,6 +91,13 @@ class PaymentRepository {
                 command.manualRequestId(), command.paymentDate(), command.externalUpiReference(), owner, Timestamp.from(recordedAt));
     }
 
+    void insertSimulated(long owner, long obligation, long attempt, long amount, Instant now) {
+        jdbc.update("""
+                insert into payment_record(collector_id,obligation_id,channel,amount_paise,attempt_id,simulated_reference,recorded_at)
+                values (?,?,'SIMULATED',?,?,?,?)
+                """, owner, obligation, amount, attempt, UUID.randomUUID(), Timestamp.from(now));
+    }
+
     private static PaymentRecord map(ResultSet rs, int row) throws SQLException {
         return new PaymentRecord(rs.getLong("id"), rs.getLong("collector_id"), rs.getLong("obligation_id"),
                 rs.getString("channel"), rs.getLong("amount_paise"), rs.getObject("attempt_id", Long.class),

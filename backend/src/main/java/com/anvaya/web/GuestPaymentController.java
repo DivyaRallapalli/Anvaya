@@ -115,7 +115,7 @@ class GuestPaymentController {
                 limits.consume("attempt-creation:" + scope.collectorId() + ":" + scope.obligationId(), creationLimit, creationWindow);
             int number = latest == null ? 1 : latest.attemptNumber() + 1;
             var created = attempts.create(scope.collectorId(), scope.obligationId(), scope.linkId(), number, decision.time());
-            work.schedule(scope.collectorId(), Long.parseLong(created.id()), created.initiatedAt());
+            work.schedule(scope.collectorId(), scope.obligationId(), Long.parseLong(created.id()), created.initiatedAt(), number, current.collectionTitle());
             var attempt = new ObligationReads.GuestAttempt(number, created.status(), created.initiatedAt(),
                     created.deadlineAt(), null, null);
             return new Outcome(new Initiation(current.obligationStatus(), false, attempt, 3), null, true);

@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ApiError } from './api';
-import { fetchGuestRequest } from './paymentLinks';
+import { fetchGuestRequest, initiateGuestAttempt } from './paymentLinks';
 import type { GuestRequest } from './paymentLinks';
 import { formatInr } from './precision';
 import { AppShell, Button, ErrorState, Loading } from './ui';
@@ -17,6 +17,29 @@ export function GuestPaymentPage({ credential }: { credential: ReturnType<typeof
   const [loading, setLoading] = useState(Boolean(credential.token));
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
+  const [notice, setNotice] = useState('');
+  const submission = useRef<AbortController | null>(null);
+
+  async function start() {
+    if (submission.current || !request?.canStartNewAttempt || !credential.token || error || loading) return;
+    const controller = new AbortController();
+    submission.current = controller;
+    setSubmitting(true);
+    setNotice('');
+    try {
+      await initiateGuestAttempt(credential.token, request.latestAttempt?.attemptNumber ?? null, controller.signal);
+    } catch {
+      if (!controller.signal.aborted) setNotice('The attempt response could not be confirmed. Review the refreshed payment status before trying again.');
+    } finally {
+      if (!controller.signal.aborted) {
+        submission.current = null;
+        setSubmitting(false);
+        setLoading(true);
+        setRetry(value => value + 1);
+      }
+    }
+  }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -24,6 +47,10 @@ export function GuestPaymentPage({ credential }: { credential: ReturnType<typeof
     const clear = () => {
       clearTimeout(timer);
       controller.abort();
+      submission.current?.abort();
+      submission.current = null;
+      setSubmitting(false);
+      setNotice('');
       credential.clear();
       setRequest(undefined);
       setLoading(false);
@@ -71,6 +98,8 @@ export function GuestPaymentPage({ credential }: { credential: ReturnType<typeof
     return () => {
       clearTimeout(timer);
       controller.abort();
+      submission.current?.abort();
+      submission.current = null;
       window.removeEventListener('pagehide', clear);
       window.removeEventListener('pageshow', restored);
       window.removeEventListener('popstate', reopen);
@@ -82,6 +111,7 @@ export function GuestPaymentPage({ credential }: { credential: ReturnType<typeof
     <h1>Payment request</h1>
     {loading && <Loading>Loading payment request…</Loading>}
     {error && <ErrorState>{error}</ErrorState>}
+    {notice && <p role="status">{notice}</p>}
     {!loading && !credential.token && <p>Reopen the original payment link to continue.</p>}
     {!loading && error && credential.token && <Button onClick={() => { setLoading(true); setError(''); setRetry(value => value + 1); }}>Retry</Button>}
     {request && <>
@@ -103,7 +133,13 @@ export function GuestPaymentPage({ credential }: { credential: ReturnType<typeof
         {request.latestAttempt.resolvedAt && <p>Resolved (UTC) {request.latestAttempt.resolvedAt}</p>}
         {request.latestAttempt.status === 'PENDING' && <p>Awaiting the recorded attempt outcome. You can reopen the original link later.</p>}
       </div>}
-      {request.canStartNewAttempt && <p>Simulated payment initiation is currently unavailable.</p>}
+      <p>Simulated payment only. No real funds are transferred.</p>
+      {request.latestAttempt?.status === 'SUCCEEDED' && <p role="status">Simulated payment successful.</p>}
+      {request.latestAttempt?.status === 'FAILED' && <p role="status">{request.latestAttempt.failureReason === 'TIMEOUT'
+        ? 'The attempt timed out.' : 'The attempt did not complete successfully.'}</p>}
+      {request.canStartNewAttempt && <Button disabled={loading || submitting || !!error} onClick={() => void start()}>
+        {submitting ? 'Submitting…' : request.latestAttempt ? 'Retry simulated payment' : 'Start simulated payment'}
+      </Button>}
     </>}
   </section></AppShell>;
 }

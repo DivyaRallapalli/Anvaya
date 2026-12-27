@@ -3,6 +3,8 @@ package com.anvaya.web;
 import com.anvaya.collections.api.CollectionAccess;
 import com.anvaya.application.AttemptTransactions;
 import com.anvaya.obligations.api.Attempts;
+import com.anvaya.obligations.api.SimulationResults;
+import com.anvaya.obligations.api.ManualPayments;
 import com.anvaya.obligations.api.ObligationLinkAccess;
 import com.anvaya.config.http.*;
 import com.anvaya.obligations.api.ObligationReads;
@@ -21,11 +23,13 @@ class ReportingController {
     private final Reporting reporting;
     private final Problems problems;
     private final Attempts attempts;
+    private final SimulationResults results;
     private final ObligationLinkAccess obligations;
     private final AttemptTransactions transactions;
     ReportingController(Reporting reporting, Problems problems, Attempts attempts,
-                        ObligationLinkAccess obligations, AttemptTransactions transactions) {
+                        ObligationLinkAccess obligations, AttemptTransactions transactions, SimulationResults results) {
         this.reporting=reporting;
+        this.results=results;
         this.problems=problems;
         this.attempts=attempts;
         this.obligations=obligations;
@@ -65,6 +69,19 @@ class ReportingController {
             resolve(owner, obligation);
             return attempts.list(owner, obligation, pagination.page(), pagination.size());
         });
+    }
+
+    @GetMapping("/obligations/{o}/attempts/{a}/deliveries")
+    SimulationResults.Page listDeliveries(@PathVariable String o, @PathVariable String a,
+                                                                  HttpServletRequest request) throws IOException {
+        emptyBody(request);
+        var pagination = ApiValues.Pagination.fromQuery(request.getParameterMap(), Set.of());
+        return results.list(owner(), id(o), id(a), pagination.page(), pagination.size());
+    }
+
+    @ExceptionHandler(ManualPayments.Rejection.class)
+    ResponseEntity<Problems.Problem> rejectedDelivery(ManualPayments.Rejection failure, HttpServletRequest request) {
+        return problems.response(request, Problems.Code.valueOf(failure.reason().name()), List.of());
     }
 
     private void resolve(long owner, long obligation) {

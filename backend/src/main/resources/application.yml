@@ -1,6 +1,10 @@
 spring:
   application:
     name: anvaya
+  task:
+    scheduling:
+      pool:
+        size: 3
   datasource:
     url: ${ANVAYA_DB_URL}
     username: ${ANVAYA_RUNTIME_USER}

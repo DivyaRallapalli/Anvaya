@@ -123,7 +123,7 @@ public class SecurityConfiguration {
                         .requestMatchers(HttpMethod.GET, "/api/v1/collections", "/api/v1/collections/{c}", "/api/v1/collections/{c}/preview",
                                 "/api/v1/collections/{c}/obligations", "/api/v1/collections/{c}/reconciliation", "/api/v1/obligations/{o}").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/v1/obligations/{o}/payment-link",
-                                "/api/v1/obligations/{o}/attempts", "/api/v1/obligations/{o}/payments", "/api/v1/obligations/{o}/payments/{p}").authenticated()
+                                "/api/v1/obligations/{o}/attempts", "/api/v1/obligations/{o}/attempts/{a}/deliveries", "/api/v1/obligations/{o}/payments", "/api/v1/obligations/{o}/payments/{p}").authenticated()
                         .requestMatchers(HttpMethod.POST, "/api/v1/obligations/{o}/manual-payments",
                                 "/api/v1/obligations/{o}/cancel", "/api/v1/obligations/{o}/payments/{p}/reverse").authenticated()
                         .requestMatchers(HttpMethod.POST, "/api/v1/obligations/{o}/payment-links/{l}/revoke",

@@ -184,6 +184,18 @@ export function attempt(value: unknown): Attempt {
     failureReason: nullableString(data.failureReason), acceptedPaymentId: data.acceptedPaymentId === null ? null : integer(data.acceptedPaymentId) };
 }
 export const attemptPage = (value: unknown): AttemptPage => pageOf(value, attempt);
+export function deliveryPage(value: unknown) {
+  return pageOf(value, item => {
+    const data = record(item);
+    const classification = string(data.classification), disposition = string(data.disposition), outcome = string(data.receivedOutcome);
+    if (!['FIRST', 'DUPLICATE', 'CONFLICTING', 'LATE'].includes(classification) ||
+      !['ACCEPTED_SUCCESS', 'ACCEPTED_FAILURE', 'REJECTED_PAID', 'REJECTED_CANCELLED', 'TIMED_OUT', 'PRESERVED_TERMINAL'].includes(disposition) ||
+      !['SUCCESS', 'FAILURE'].includes(outcome)) throw new Error('Invalid delivery');
+    return { id: integer(data.id), attemptId: integer(data.attemptId), resultId: string(data.resultId), receivedOutcome: outcome,
+      classification, disposition, reasonCode: nullableString(data.reasonCode), receivedAt: utcInstant(data.receivedAt), processedAt: utcInstant(data.processedAt) };
+  });
+}
+export type DeliveryPage = ReturnType<typeof deliveryPage>;
 export function obligationDetail(value: unknown): ObligationDetail {
   const data = record(value);
   return { ...obligation(value), activePayment: data.activePayment === null ? null : payment(data.activePayment),

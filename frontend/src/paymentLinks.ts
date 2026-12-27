@@ -110,3 +110,16 @@ export async function fetchGuestRequest(token: string, signal: AbortSignal): Pro
     throw new ApiError('response');
   }
 }
+
+/** The next authoritative GET reconciles both accepted and ambiguous command responses. */
+export async function initiateGuestAttempt(token: string, expectedLatestAttemptNumber: number | null, signal: AbortSignal) {
+  const response = await fetch('/api/v1/guest/payment-request/attempts', {
+    method: 'POST', credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer', signal,
+    headers: { Authorization: `PaymentLink ${token}`, 'Content-Type': 'application/json', Accept: 'application/json, application/problem+json' },
+    body: JSON.stringify({ expectedLatestAttemptNumber }),
+  });
+  if (!response.ok) {
+    const data: unknown = await response.json().catch(() => undefined);
+    throw new ApiError('http', parseProblem(data, response.status, response.headers.get('X-Request-ID') ?? ''));
+  }
+}

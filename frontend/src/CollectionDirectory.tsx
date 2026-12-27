@@ -354,6 +354,7 @@ function ActivatedDashboard({ client, collection, collectorId }: { client: Clien
   }, [client, collection.id, page, status, selected, retry]);
   function reload() { setLoading(true); setError(''); }
   return <Card title={collection.title}>
+    <Button onClick={() => { reload(); setRetry(value => value + 1); }}>Refresh financial details</Button>
     <p>Activated · Due date (IST) {collection.dueDate} · {collection.selectedParticipantCount} obligations issued</p>
     {selected && <Button onClick={() => { reload(); setSelected(undefined); setDetail(undefined); }}>Back to obligations</Button>}
     {error && <ErrorState>{error} <Button onClick={() => { reload(); setRetry(value => value + 1); }}>Retry</Button></ErrorState>}

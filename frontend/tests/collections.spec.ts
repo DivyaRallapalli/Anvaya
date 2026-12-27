@@ -1,6 +1,5 @@
 import { expect, test } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 
 test.use({ trace: 'off' });
 
@@ -122,7 +121,6 @@ test('collection review, roster revalidation and activation support exact previe
 
   // The server commits the first activation, but its response is lost. Recovery is user initiated.
   let requests = 0;
-  let activatedCollectionId = '';
   await page.route('**/api/v1/collections/*/activate', async route => {
     requests++;
     expect(route.request().postDataJSON()).toEqual({ reviewedDraftVersion: '0' });
@@ -131,7 +129,6 @@ test('collection review, roster revalidation and activation support exact previe
       expect(response.status()).toBe(200);
       const result = await response.json();
       expect(result.replayed).toBe(false);
-      activatedCollectionId = result.collectionId;
       await route.abort('failed');
     } else {
       await route.continue();
@@ -204,28 +201,7 @@ test('collection review, roster revalidation and activation support exact previe
   await expect(guestPage.getByText('Reopen the original payment link to continue.')).toBeVisible();
   await openPrivateLink(originalUrl);
   await expect(guestPage.getByRole('heading', { name: 'January fees' })).toBeVisible();
-  await expect(guestPage.getByText('Simulated payment initiation is currently unavailable.')).toBeVisible();
-  // Initiation is exercised through the approved API in this isolated live test only.
-  const started = await guestPage.evaluate(async token => {
-    const response = await fetch('/api/v1/guest/payment-request/attempts', {
-      method: 'POST', credentials: 'omit', cache: 'no-store',
-      headers: { Authorization: `PaymentLink ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ expectedLatestAttemptNumber: null }),
-    });
-    if (response.status !== 202) throw new Error('Fixture attempt initiation failed: ' + response.status);
-    const data = await response.json();
-    return { deadline: data.latestAttempt.deadlineAt, number: data.latestAttempt.attemptNumber };
-  }, new URL(originalUrl).hash.slice(1));
-  expect(started.number).toBe(1);
-  await guestPage.reload();
-  await expect(guestPage.getByText('Reopen the original payment link to continue.')).toBeVisible();
-  await openPrivateLink(originalUrl);
-  await expect(guestPage.getByText('Attempt 1 · PENDING')).toBeVisible();
-  await expect(guestPage.getByText(`Deadline (UTC) ${started.deadline}`)).toBeVisible();
   await guestPage.close();
-  await page.getByRole('button', { name: 'Refresh attempts' }).click();
-  await expect(page.getByText('Attempt 1 · PENDING')).toBeVisible();
-  await expect(page.getByText(`Deadline (UTC) ${started.deadline}`)).toBeVisible();
 
   await page.getByRole('button', { name: 'Revoke link' }).click();
   await page.getByRole('button', { name: 'Confirm revocation' }).click();
@@ -247,8 +223,13 @@ test('collection review, roster revalidation and activation support exact previe
     await expect(privatePage.getByText('This payment link is invalid or revoked.')).toBeVisible();
     await privatePage.evaluate(fragment => { location.hash = fragment; }, new URL(replacementUrl).hash);
     await expect(privatePage.getByRole('heading', { name: 'January fees' })).toBeVisible();
+    await privatePage.getByRole('button', { name: 'Start simulated payment' }).click();
     await expect(privatePage.getByText('Attempt 1 · PENDING')).toBeVisible();
-    await expect(privatePage.getByText(`Deadline (UTC) ${started.deadline}`)).toBeVisible();
+    const deadline = await privatePage.getByText(/Deadline \(UTC\)/).textContent();
+    await privatePage.reload();
+    await privatePage.evaluate(fragment => { location.hash = fragment; }, new URL(replacementUrl).hash);
+    await expect(privatePage.getByText(deadline!)).toBeVisible();
+    await expect(privatePage.getByText('Simulated payment successful.')).toBeVisible({ timeout: 30000 });
     expect(await privatePage.evaluate(() => !location.hash && localStorage.length === 0 && sessionStorage.length === 0)).toBe(true);
     expect((await guestContext.cookies()).length).toBe(0);
   } finally { await guestContext.close(); }
@@ -256,50 +237,13 @@ test('collection review, roster revalidation and activation support exact previe
   await expect(link).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'View First member' })).toBeVisible();
 
-  // Explicitly opt into an isolated PostgreSQL fixture container for read-only lifecycle views.
-  // Scope fixture changes to the newly created fictional collector and issued collection.
-  const fixtureContainer = process.env.ANVAYA_RECONCILIATION_FIXTURE_CONTAINER;
-  if (fixtureContainer) {
-    expect(activatedCollectionId).toMatch(/^[1-9][0-9]*$/);
-    const scope = `select o.id, o.collector_id, c.amount_paise
-      from payment_obligation o join collection_cycle c on c.collector_id=o.collector_id and c.id=o.cycle_id
-      join collector a on a.id=o.collector_id
-      where c.id=${activatedCollectionId} and a.email='${email}'`;
-    const fixture = (sql: string) => execFileSync('docker', ['exec', '-i', fixtureContainer, 'sh', '-c',
-      'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'],
-      { input: sql, stdio: ['pipe', 'ignore', 'pipe'] });
-    fixture(`insert into payment_record(collector_id,obligation_id,channel,amount_paise,manual_request_id,payment_date,recorded_by,recorded_at)
-      select collector_id,id,'MANUAL_CASH',amount_paise,gen_random_uuid(),(now() at time zone 'Asia/Kolkata')::date,collector_id,now() from (${scope}) f;`);
-    await page.getByLabel('Obligation status').selectOption('PAID');
-    await expect(page.getByLabel('Collection completion')).toHaveAttribute('value', '100.00');
-    await page.getByRole('button', { name: 'View First member' }).click();
-    await expect(page.getByText('Manual cash · ₹10.50')).toBeVisible();
-    await expect(page.getByText('Current link: Available')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Regenerate link' })).toHaveCount(0);
-    const statusPage = await context.newPage();
-    await statusPage.goto(`${base}/pay`);
-    await statusPage.evaluate(fragment => { location.hash = fragment; }, new URL(replacementUrl).hash);
-    await expect(statusPage.getByText('PAID', { exact: true })).toBeVisible();
-    fixture(`begin;
-      update payment_record p set reversed_at=now(),reversed_by=p.collector_id,reversal_reason='Fictional correction'
-        from (${scope}) f where p.collector_id=f.collector_id and p.obligation_id=f.id and p.reversed_at is null;
-      update payment_obligation o set cancelled_at=now(),cancelled_by=o.collector_id,cancellation_reason='Fictional cancellation'
-        from (${scope}) f where o.collector_id=f.collector_id and o.id=f.id;
-      commit;`);
-    await page.getByRole('button', { name: 'Back to obligations' }).click();
-    await page.getByLabel('Obligation status').selectOption('CANCELLED');
-    await expect(page.getByText('N/A — No active obligations')).toBeVisible();
-    await page.getByRole('button', { name: 'View First member' }).click();
-    await expect(page.getByText(/Fictional cancellation/)).toBeVisible();
-    await expect(page.getByText('No active payment.')).toBeVisible();
-    await expect(page.getByText('Current link: Available')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Regenerate link' })).toHaveCount(0);
-    await statusPage.reload();
-    await statusPage.evaluate(fragment => { location.hash = fragment; }, new URL(replacementUrl).hash);
-    await expect(statusPage.getByText('CANCELLED', { exact: true })).toBeVisible();
-    await statusPage.close();
-    await page.getByRole('button', { name: 'Back to obligations' }).click();
-  }
+  await expect(page.getByLabel('Collection completion')).toHaveAttribute('value', '100.00');
+  await page.getByRole('button', { name: 'View First member' }).click();
+  await expect(page.getByText('Simulated online · ₹10.50')).toBeVisible();
+  await expect(page.getByText('Attempt 1 · SUCCEEDED')).toBeVisible();
+  await page.getByRole('button', { name: 'Show delivery history' }).click();
+  await expect(page.getByText('SUCCESS · FIRST · ACCEPTED_SUCCESS')).toBeVisible();
+  await page.getByRole('button', { name: 'Back to obligations' }).click();
   await page.getByRole('button', { name: 'Back to collections' }).click();
   await expect(page.getByRole('button', { name: 'View January fees' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Review January fees' })).toHaveCount(0);
