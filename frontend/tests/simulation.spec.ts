@@ -15,7 +15,9 @@ test('failed simulated payment is retried deliberately and reconciled', async ({
   await page.getByRole('button', { name: 'Create account' }).click();
   await expect(page.getByText('Account created.')).toBeVisible();
   await page.getByLabel('Password', { exact: true }).fill(password);
+  const signInResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/auth/sign-in' && response.request().method() === 'POST');
   await page.getByRole('button', { name: 'Sign in' }).click();
+  expect((await signInResponse).status()).toBe(200);
   await expect(page.getByRole('heading', { name: 'Your workspace' })).toBeVisible();
   await page.evaluate(async () => {
     const csrf = await fetch('/api/v1/auth/csrf').then(response => response.json());

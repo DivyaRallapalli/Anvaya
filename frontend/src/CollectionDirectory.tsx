@@ -373,7 +373,7 @@ function ActivatedDashboard({ client, collection, collectorId }: { client: Clien
         {detail.activePayment.paymentDate && <p>Payment date (IST) {detail.activePayment.paymentDate}</p>}
         {(detail.activePayment.externalUpiReference || detail.activePayment.simulatedReference) && <p>Reference {detail.activePayment.externalUpiReference || detail.activePayment.simulatedReference}</p>}
       </div> : <p>No active payment.</p>}
-      <AttemptHistory key={detail.id} client={client} obligationId={detail.id} latestNumber={detail.latestAttempt?.attemptNumber} />
+      <AttemptHistory key={`attempts-${detail.id}`} client={client} obligationId={detail.id} latestNumber={detail.latestAttempt?.attemptNumber} />
       <ManualPaymentPanel key={`manual-${detail.id}`} client={client} detail={detail} collectorId={collectorId}
         refresh={async (signal) => {
           const current = await client.getObligation(detail.id, signal);
@@ -385,7 +385,7 @@ function ActivatedDashboard({ client, collection, collectorId }: { client: Clien
           setReport(summary);
         }} />
       {(detail.status === 'OUTSTANDING' || detail.status === 'OVERDUE') &&
-        <ReminderPanel key={detail.id} client={client} obligationId={detail.id} />}
+        <ReminderPanel key={`reminder-${detail.id}`} client={client} obligationId={detail.id} />}
       <PaymentLinkPanel key={`link-${detail.id}`} client={client} obligationId={detail.id}
         payable={detail.status === 'OUTSTANDING' || detail.status === 'OVERDUE'} />
     </section> : <>

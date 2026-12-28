@@ -5,6 +5,10 @@ test.use({ trace: 'off' });
 
 test('collection review, roster revalidation and activation support exact previews and safe replay', async ({ page, context }) => {
   test.setTimeout(90_000);
+  let duplicateComponentKey = false;
+  page.on('console', message => {
+    if (message.type() === 'error' && message.text().includes('Encountered two children with the same key')) duplicateComponentKey = true;
+  });
   test.skip(process.env.ANVAYA_LIVE_TEST !== '1', 'Requires running backend and PostgreSQL');
   const base = process.env.ANVAYA_PACKAGED_TEST === '1'
     ? `http://127.0.0.1:${process.env.ANVAYA_LOCAL_API_PORT ?? '8080'}` : '';
@@ -229,8 +233,22 @@ test('collection review, roster revalidation and activation support exact previe
     await privatePage.reload();
     await privatePage.evaluate(fragment => { location.hash = fragment; }, new URL(replacementUrl).hash);
     await expect(privatePage.getByText(deadline!)).toBeVisible();
-    await expect(privatePage.getByText('Simulated payment successful.')).toBeVisible({ timeout: 30000 });
-    expect(await privatePage.evaluate(() => !location.hash && localStorage.length === 0 && sessionStorage.length === 0)).toBe(true);
+    await privatePage.close();
+    // The payer page is closed while the durable result is processed.
+    const obligationId = (await page.getByText(/Obligation \d+ · /).textContent())?.match(/Obligation (\d+)/)?.[1];
+    expect(Boolean(obligationId)).toBe(true);
+    await expect.poll(async () => page.evaluate(async id => {
+      const response = await fetch(`/api/v1/obligations/${id}`);
+      if (!response.ok) throw new Error(`Financial detail read failed: ${response.status}`);
+      return (await response.json()).latestAttempt?.status;
+    }, obligationId), { timeout: 30000, intervals: [1000] }).toBe('SUCCEEDED');
+    await page.getByRole('button', { name: 'Refresh financial details' }).click();
+    await expect(page.getByText('Attempt 1 · SUCCEEDED')).toBeVisible();
+    const reopened = await guestContext.newPage();
+    await reopened.goto(new URL('/pay', replacementUrl).href);
+    await reopened.evaluate(fragment => { location.hash = fragment; }, new URL(replacementUrl).hash);
+    await expect(reopened.getByText('Simulated payment successful.')).toBeVisible();
+    expect(await reopened.evaluate(() => !location.hash && localStorage.length === 0 && sessionStorage.length === 0)).toBe(true);
     expect((await guestContext.cookies()).length).toBe(0);
   } finally { await guestContext.close(); }
   await page.getByRole('button', { name: 'Back to obligations' }).click();
@@ -248,9 +266,31 @@ test('collection review, roster revalidation and activation support exact previe
   await expect(page.getByRole('button', { name: 'View January fees' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Review January fees' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Review December fees' })).toBeVisible();
+  // Reuse the current roster for a second independent issued cycle.
+  await page.unroute('**/api/v1/collections/*/activate');
+  await page.getByRole('button', { name: 'Create collection' }).click();
+  await page.getByLabel('Source group').selectOption({ label: 'Collection roster (1 members)' });
+  await page.getByLabel('Collection title').fill('February fees');
+  await page.getByLabel('Amount per participant (INR)').fill('20.00');
+  await page.getByLabel('Due date (IST)').fill('2020-02-20');
+  await page.getByRole('button', { name: 'Save and preview' }).click();
+  await page.getByRole('button', { name: 'Activate collection' }).click();
+  await page.getByRole('button', { name: 'Confirm activation', exact: true }).click();
+  await expect(page.getByText('1 obligation issued.')).toBeVisible();
+  await page.getByRole('button', { name: 'View collection dashboard' }).click();
+  await expect(page.getByLabel('Collection completion')).toHaveAttribute('value', '0.00');
+  await page.getByRole('button', { name: 'View First member' }).click();
+  await expect(page.getByText(/Obligation \d+ · OVERDUE/)).toBeVisible();
+  await page.getByRole('button', { name: 'Back to obligations' }).click();
+  await page.getByRole('button', { name: 'Back to collections' }).click();
+  await page.getByRole('button', { name: 'View January fees' }).click();
+  await expect(page.getByLabel('Collection completion')).toHaveAttribute('value', '100.00');
+  await page.getByRole('button', { name: 'View First member' }).click();
+  await expect(page.getByText('Simulated online · ₹10.50')).toBeVisible();
   await page.reload();
   await page.getByRole('button', { name: 'Collections', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Create collection' })).toBeVisible();
   expect(requests).toBe(2);
+  expect(duplicateComponentKey).toBe(false);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });

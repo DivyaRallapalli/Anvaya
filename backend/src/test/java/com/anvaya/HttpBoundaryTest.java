@@ -20,6 +20,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
+@org.junit.jupiter.api.extension.ExtendWith(org.springframework.boot.test.system.OutputCaptureExtension.class)
 class HttpBoundaryTest {
     private MockMvc mvc;
 
@@ -79,7 +80,7 @@ class HttpBoundaryTest {
     }
 
     @Test
-    void unsupportedMediaAndUnexpectedFailureHaveSafeProblems() throws Exception {
+    void unsupportedMediaAndUnexpectedFailureHaveSafeProblems(org.springframework.boot.test.system.CapturedOutput output) throws Exception {
         mvc.perform(post("/api/v1/fixture").contentType("text/plain").content("fixture"))
                 .andExpect(status().isUnsupportedMediaType())
                 .andExpect(jsonPath("$.code").value("UNSUPPORTED_MEDIA_TYPE"));
@@ -87,6 +88,9 @@ class HttpBoundaryTest {
                 .andExpect(status().isInternalServerError())
                 .andExpect(jsonPath("$.code").value("INTERNAL_ERROR"))
                 .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("private implementation detail"))));
+        org.assertj.core.api.Assertions.assertThat(output.getOut())
+                .contains("Unexpected API failure type=java.lang.IllegalStateException sqlState=none")
+                .doesNotContain("private implementation detail");
     }
 
     @Test

@@ -18,6 +18,7 @@ import static com.anvaya.config.http.Problems.Code.*;
 
 @RestControllerAdvice
 public class HttpErrors {
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(HttpErrors.class);
     private final Problems problems;
 
     public HttpErrors(Problems problems) { this.problems = problems; }
@@ -111,7 +112,17 @@ public class HttpErrors {
     }
 
     @ExceptionHandler(Exception.class)
-    ResponseEntity<Problems.Problem> unexpected(HttpServletRequest request) {
+    ResponseEntity<Problems.Problem> unexpected(HttpServletRequest request, Exception failure) {
+        // Correlate unexpected failures without logging exception messages, SQL, parameters or request data.
+        String sqlState = "none";
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof java.sql.SQLException sql && sql.getSQLState() != null
+                    && sql.getSQLState().matches("[A-Z0-9]{5}")) {
+                sqlState = sql.getSQLState();
+                break;
+            }
+        }
+        LOG.error("Unexpected API failure type={} sqlState={}", failure.getClass().getName(), sqlState);
         return problems.response(request, INTERNAL_ERROR, List.of());
     }
 }
