@@ -21,6 +21,8 @@ public interface ObligationReads {
     record Attempt(String id, String obligationId, int attemptNumber, String status, Instant initiatedAt,
                    Instant deadlineAt, Instant resolvedAt, String failureReason, String acceptedPaymentId) {}
     record Detail(@com.fasterxml.jackson.annotation.JsonUnwrapped Obligation obligation, Payment activePayment, Attempt latestAttempt) {}
+    record ReminderTerms(String collectionTitle, String amountPaise, LocalDate dueDate) {}
+    java.util.Optional<ReminderTerms> reminderTerms(long owner, long obligation);
     record GuestAttempt(int attemptNumber, String status, Instant initiatedAt, Instant deadlineAt,
                         Instant resolvedAt, String failureReason) {}
     record GuestRequest(String collectorDisplayName, String participantLabel, String collectionTitle,

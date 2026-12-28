@@ -207,13 +207,13 @@
     "id": "prepareReminder",
     "method": "POST",
     "path": "/api/v1/obligations/{o}/reminder/prepare",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "authorizeReminderCopy",
     "method": "POST",
     "path": "/api/v1/obligations/{o}/reminder/authorize-copy",
-    "implemented": false
+    "implemented": true
   },
   {
     "id": "getGuestPaymentRequest",

@@ -87,6 +87,18 @@ class ObligationReadService implements ObligationReads {
                 });
     }
 
+    /** Issued collection terms are immutable. Caller holds the owned obligation lock. */
+    public Optional<ReminderTerms> reminderTerms(long owner, long obligation) {
+        return jdbc.sql("""
+                select c.title, c.amount_paise, c.due_date
+                from payment_obligation o
+                join collection_cycle c on c.collector_id=o.collector_id and c.id=o.cycle_id
+                where o.collector_id=:owner and o.id=:id and c.activated_at is not null
+                """).param("owner", owner).param("id", obligation)
+                .query((r,n) -> new ReminderTerms(r.getString("title"), r.getString("amount_paise"),
+                        r.getObject("due_date", LocalDate.class))).optional();
+    }
+
     /** Caller holds the obligation and exact valid link locks. Read only payer-visible facts. */
     public Optional<GuestRequest> guest(long owner, long obligation) {
         return jdbc.sql("""

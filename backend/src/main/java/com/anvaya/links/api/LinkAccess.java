@@ -8,7 +8,7 @@ import java.util.function.Supplier;
 public interface LinkAccess {
     record Scope(long collectorId, long obligationId, long linkId) {}
 
-    enum Reason { RESOURCE_NOT_FOUND, LINK_CREDENTIAL_UNAVAILABLE, DIGEST_COLLISION, TEMPORARY_FAILURE, INELIGIBLE, STALE_PAYMENT_LINK, ALREADY_PAID, OBLIGATION_CANCELLED, INVALID_PAYMENT_LINK }
+    enum Reason { RESOURCE_NOT_FOUND, LINK_CREDENTIAL_UNAVAILABLE, DIGEST_COLLISION, TEMPORARY_FAILURE, INELIGIBLE, STALE_PAYMENT_LINK, ALREADY_PAID, OBLIGATION_CANCELLED, INVALID_PAYMENT_LINK, PAYMENT_LINK_NOT_VALID, OBLIGATION_NOT_PAYABLE }
 
     final class Rejection extends RuntimeException {
         private final Reason reason;
@@ -33,7 +33,13 @@ public interface LinkAccess {
     /** Run the entire activation command in a fresh transaction, at most three times on digest collision or a known transient lock/serialization failure.
      * Invoke outside any transaction and repeat all authorization and state checks inside the callback.
      */
-    <T> T retryIssuance(Supplier<T> activation);
+    default <T> T retryIssuance(Supplier<T> activation) { return retryLinkTransaction(activation); }
+
+    /** Retry a complete, independently opened link-related transaction. */
+    <T> T retryLinkTransaction(Supplier<T> operation);
+
+    /** Caller holds the owned obligation lock. Lock and recover the exact current valid link. */
+    Link reminderLink(long owner, long obligation, Long reviewedLinkId);
 
     /** Requires the caller's READ COMMITTED transaction and an existing owned obligation.
      * Returns the generated link ID only. Any failure must roll back the caller's transaction.

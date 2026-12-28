@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { authClient } from './auth';
+import { ReminderPanel } from './ReminderPanel';
 import { PaymentLinkPanel } from './PaymentLinkPanel';
 import { ManualPaymentPanel } from './ManualPaymentPanel';
 import { AttemptHistory } from './AttemptHistory';
@@ -383,6 +384,8 @@ function ActivatedDashboard({ client, collection, collectorId }: { client: Clien
           signal.throwIfAborted();
           setReport(summary);
         }} />
+      {(detail.status === 'OUTSTANDING' || detail.status === 'OVERDUE') &&
+        <ReminderPanel key={detail.id} client={client} obligationId={detail.id} />}
       <PaymentLinkPanel key={`link-${detail.id}`} client={client} obligationId={detail.id}
         payable={detail.status === 'OUTSTANDING' || detail.status === 'OVERDUE'} />
     </section> : <>

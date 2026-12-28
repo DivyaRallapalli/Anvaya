@@ -42,6 +42,19 @@ export function paymentLink(value: unknown): PaymentLink {
     issuedAt: utcInstant(data.issuedAt), revokedAt, shareUrl };
 }
 
+export interface Reminder {
+  obligationId: string;
+  linkId: string;
+  message: string;
+  validatedAt: string;
+}
+
+export function reminder(value: unknown): Reminder {
+  const data = record(value);
+  return { obligationId: id(data.obligationId), linkId: id(data.linkId),
+    message: string(data.message), validatedAt: utcInstant(data.validatedAt) };
+}
+
 interface GuestAttempt {
   attemptNumber: number;
   status: string;

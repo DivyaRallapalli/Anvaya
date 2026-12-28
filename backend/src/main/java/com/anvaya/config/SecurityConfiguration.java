@@ -127,7 +127,8 @@ public class SecurityConfiguration {
                         .requestMatchers(HttpMethod.POST, "/api/v1/obligations/{o}/manual-payments",
                                 "/api/v1/obligations/{o}/cancel", "/api/v1/obligations/{o}/payments/{p}/reverse").authenticated()
                         .requestMatchers(HttpMethod.POST, "/api/v1/obligations/{o}/payment-links/{l}/revoke",
-                                "/api/v1/obligations/{o}/payment-links/{l}/regenerate").authenticated()
+                                "/api/v1/obligations/{o}/payment-links/{l}/regenerate",
+                                "/api/v1/obligations/{o}/reminder/prepare", "/api/v1/obligations/{o}/reminder/authorize-copy").authenticated()
                         .requestMatchers(HttpMethod.POST, "/api/v1/collections", "/api/v1/collections/{c}/activate").authenticated()
                         .requestMatchers(HttpMethod.PUT, "/api/v1/collections/{c}/draft").authenticated()
                         .anyRequest().denyAll())

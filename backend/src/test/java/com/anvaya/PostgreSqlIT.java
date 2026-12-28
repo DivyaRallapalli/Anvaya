@@ -740,9 +740,9 @@ class PostgreSqlIT {
             }
             try {
                 var left = executor.submit(first);
-                awaitFinancialWaiters("%payment_obligation%for%update%", 1);
+                awaitFinancialWaiters("%payment_obligation%for%", 1);
                 var right = executor.submit(second);
-                awaitFinancialWaiters("%payment_obligation%for%update%", 2);
+                awaitFinancialWaiters("%payment_obligation%for%", 2);
                 gate.commit();
                 return List.of(left.get(30, java.util.concurrent.TimeUnit.SECONDS), right.get(30, java.util.concurrent.TimeUnit.SECONDS));
             } finally { gate.rollback(); }
@@ -1545,6 +1545,155 @@ class PostgreSqlIT {
             assertThat(recovered.get("state")).isEqualTo("READY");
         }
         assertReport(fixture, "100", "0", "100", "0", "0", "0.00");
+    }
+
+    private org.springframework.http.ResponseEntity<String> reminder(ActivationFixture fixture, Map<String,Object> row,
+            Object reviewed) throws Exception {
+        return authHttp(debtPath(row) + (reviewed == null ? "/reminder/prepare" : "/reminder/authorize-copy"),
+                org.springframework.http.HttpMethod.POST, fixture.session(),
+                reviewed == null ? null : Map.of("reviewedLinkId", reviewed.toString()), origin());
+    }
+
+    @Test
+    void reminderContentEligibilityAndStaleContract() throws Exception {
+        var fixture = activationFixture(6, "9007199254740993", "2020-12-15");
+        var other = participantCollector();
+        var post = org.springframework.http.HttpMethod.POST;
+        assertThat(activate(fixture, "0").getStatusCode().value()).isEqualTo(200);
+        var rows = issuance(fixture);
+        var first = rows.getFirst();
+        String base = debtPath(first);
+        var prepared = reminder(fixture, first, null);
+        assertThat(prepared.getStatusCode().value()).isEqualTo(200);
+        assertThat(prepared.getHeaders().getCacheControl()).isEqualTo("no-store");
+        var body = json.readTree(prepared.getBody());
+        assertThat(body.size()).isEqualTo(4);
+        assertThat(body.get("obligationId").asText()).isEqualTo(first.get("id").toString());
+        assertThat(body.get("linkId").asText()).isEqualTo(first.get("link_id").toString());
+        assertThat(body.get("message").asText().contains("₹90071992547409.93")).isTrue();
+        assertThat(body.get("message").asText().contains("15 December 2020")).isTrue();
+        var link = json.readTree(authHttp(base + "/payment-link", org.springframework.http.HttpMethod.GET,
+                fixture.session(), null, null).getBody());
+        assertThat(body.get("message").asText().endsWith(link.get("shareUrl").asText())).isTrue();
+        var before = jdbc.queryForObject("select count(*) from payment_record where collector_id=?", Long.class, fixture.owner());
+        var authorized = reminder(fixture, first, first.get("link_id"));
+        assertThat(authorized.getStatusCode().value()).isEqualTo(200);
+        var fresh = json.readTree(authorized.getBody());
+        assertThat(fresh.get("message").equals(body.get("message"))).isTrue();
+        assertThat(java.time.Instant.parse(fresh.get("validatedAt").asText()))
+                .isAfterOrEqualTo(java.time.Instant.parse(body.get("validatedAt").asText()));
+        assertThat(jdbc.queryForObject("select count(*) from payment_record where collector_id=?", Long.class, fixture.owner())).isEqualTo(before);
+        for (String operation : List.of("prepare", "authorize-copy")) {
+            Object input = operation.equals("prepare") ? null : Map.of("reviewedLinkId", first.get("link_id").toString());
+            String path = base + "/reminder/" + operation;
+            problem(authHttp(path, post, null, input, origin()), 401, "AUTHENTICATION_REQUIRED");
+            problem(authHttp(path, post, other, input, origin()), 404, "RESOURCE_NOT_FOUND");
+            problem(authHttp(path, post, new BrowserSession(fixture.session().cookie(), null), input, origin()), 403, "CSRF_INVALID");
+        }
+        problem(reminder(fixture, first, rows.get(1).get("link_id")), 404, "RESOURCE_NOT_FOUND");
+        problem(authHttp(base + "/reminder/authorize-copy", post, fixture.session(), Map.of(), origin()), 422, "VALIDATION_FAILED");
+        problem(authHttp(base + "/reminder/authorize-copy", post, fixture.session(), Map.of("reviewedLinkId", 1), origin()), 400, "MALFORMED_REQUEST");
+        problem(authHttp(base + "/reminder/prepare", post, fixture.session(), Map.of(), origin()), 400, "MALFORMED_REQUEST");
+
+        var payment = confirm(fixture, base, manualCommand(UUID.randomUUID(), "MANUAL_CASH", "9007199254740993", "2020-01-01", null));
+        assertThat(payment.getStatusCode().value()).isEqualTo(201);
+        problem(reminder(fixture, first, first.get("link_id")), 409, "OBLIGATION_NOT_PAYABLE");
+        problem(reminder(fixture, first, null), 409, "OBLIGATION_NOT_PAYABLE");
+        assertThat(correct(fixture, base + "/payments/" + json.readTree(payment.getBody()).get("id").asText() + "/reverse",
+                "Fictional correction").getStatusCode().value()).isEqualTo(200);
+        assertThat(reminder(fixture, first, null).getStatusCode().value()).isEqualTo(200);
+        assertThat(reminder(fixture, first, first.get("link_id")).getStatusCode().value()).isEqualTo(200);
+
+        var second = rows.get(1);
+        assertThat(reminder(fixture, second, null).getStatusCode().value()).isEqualTo(200);
+        assertThat(correct(fixture, debtPath(second) + "/cancel", "Fictional cancellation").getStatusCode().value()).isEqualTo(200);
+        problem(reminder(fixture, second, second.get("link_id")), 409, "OBLIGATION_NOT_PAYABLE");
+        problem(reminder(fixture, second, null), 409, "OBLIGATION_NOT_PAYABLE");
+
+        var third = rows.get(2);
+        assertThat(reminder(fixture, third, null).getStatusCode().value()).isEqualTo(200);
+        String exact = debtPath(third) + "/payment-links/" + third.get("link_id");
+        assertThat(authHttp(exact + "/revoke", post, fixture.session(), null, origin()).getStatusCode().value()).isEqualTo(200);
+        problem(reminder(fixture, third, third.get("link_id")), 409, "PAYMENT_LINK_NOT_VALID");
+        problem(reminder(fixture, third, null), 409, "PAYMENT_LINK_NOT_VALID");
+        var successor = authHttp(exact + "/regenerate", post, fixture.session(), null, origin());
+        assertThat(successor.getStatusCode().value()).isEqualTo(201);
+        problem(reminder(fixture, third, third.get("link_id")), 409, "STALE_PAYMENT_LINK");
+        var replacement = reminder(fixture, third, null);
+        assertThat(replacement.getStatusCode().value()).isEqualTo(200);
+        assertThat(json.readTree(replacement.getBody()).get("linkId")).isEqualTo(json.readTree(successor.getBody()).get("id"));
+
+        var fourth = rows.get(3);
+        assertThat(reminder(fixture, fourth, null).getStatusCode().value()).isEqualTo(200);
+        assertThat(initiate(linkToken(fixture, fourth), FIRST_ATTEMPT, null).getStatusCode().value()).isEqualTo(202);
+        assertThat(reminder(fixture, fourth, fourth.get("link_id")).getStatusCode().value()).isEqualTo(200);
+        assertThat(simulationResults.deliver(delivery(fixture, fourth, 1)).name()).isEqualTo("ACCEPTED_SUCCESS");
+        problem(reminder(fixture, fourth, fourth.get("link_id")), 409, "OBLIGATION_NOT_PAYABLE");
+
+        var fifth = rows.get(4);
+        assertThat(initiate(linkToken(fixture, fifth), FIRST_ATTEMPT, null).getStatusCode().value()).isEqualTo(202);
+        expireAttempt(fifth, 1);
+        var expired = attemptWork(fifth, 1);
+        assertThat(reminder(fixture, fifth, null).getStatusCode().value()).isEqualTo(200);
+        assertThat(reminder(fixture, fifth, fifth.get("link_id")).getStatusCode().value()).isEqualTo(200);
+        assertThat(attemptWork(fifth, 1)).isEqualTo(expired);
+        assertThat(simulationResults.deliver(delivery(fixture, fifth, 1)).name()).isEqualTo("TIMED_OUT");
+        assertThat(reminder(fixture, fifth, fifth.get("link_id")).getStatusCode().value()).isEqualTo(200);
+
+        // Fault injection in the isolated migration-owned database only.
+        var sixth = rows.get(5);
+        var migration = migrationJdbc(postgres.getDatabaseName());
+        migration.update("update payment_link set encryption_key_id=? where id=?", "unavailable-test-key", sixth.get("link_id"));
+        problem(reminder(fixture, sixth, null), 503, "LINK_CREDENTIAL_UNAVAILABLE");
+        problem(reminder(fixture, sixth, sixth.get("link_id")), 503, "LINK_CREDENTIAL_UNAVAILABLE");
+        migration.update("delete from payment_link where id=?", sixth.get("link_id"));
+        problem(reminder(fixture, sixth, null), 409, "PAYMENT_LINK_NOT_VALID");
+        problem(reminder(fixture, sixth, sixth.get("link_id")), 409, "PAYMENT_LINK_NOT_VALID");
+    }
+
+    @Test
+    void reminderAuthorizationSerializesWithFinancialMutations() throws Exception {
+        var fixture = activationFixture(10, "100", "2099-01-01");
+        assertThat(activate(fixture, "0").getStatusCode().value()).isEqualTo(200);
+        var rows = issuance(fixture);
+        for (int index = 0; index < rows.size(); index++) {
+            var row = rows.get(index);
+            assertThat(reminder(fixture, row, null).getStatusCode().value()).isEqualTo(200);
+            String base = debtPath(row);
+            String exact = base + "/payment-links/" + row.get("link_id");
+            var post = org.springframework.http.HttpMethod.POST;
+            java.util.concurrent.Callable<String> copy = () -> Integer.toString(reminder(fixture, row, row.get("link_id")).getStatusCode().value());
+            java.util.concurrent.Callable<String> mutation;
+            String expected;
+            switch (index / 2) {
+                case 0 -> {
+                    mutation = () -> Integer.toString(confirm(fixture, base,
+                            manualCommand(UUID.randomUUID(), "MANUAL_CASH", "100", "2020-01-01", null)).getStatusCode().value());
+                    expected = "201";
+                }
+                case 1 -> {
+                    assertThat(initiate(linkToken(fixture, row), FIRST_ATTEMPT, null).getStatusCode().value()).isEqualTo(202);
+                    var result = delivery(fixture, row, 1);
+                    mutation = () -> simulationResults.deliver(result).name();
+                    expected = "ACCEPTED_SUCCESS";
+                }
+                case 2 -> {
+                    mutation = () -> Integer.toString(correct(fixture, base + "/cancel", "Fictional cancellation").getStatusCode().value());
+                    expected = "200";
+                }
+                case 3 -> {
+                    mutation = () -> Integer.toString(authHttp(exact + "/revoke", post, fixture.session(), null, origin()).getStatusCode().value());
+                    expected = "200";
+                }
+                default -> {
+                    mutation = () -> Integer.toString(authHttp(exact + "/regenerate", post, fixture.session(), null, origin()).getStatusCode().value());
+                    expected = "201";
+                }
+            }
+            boolean mutationFirst = index % 2 == 0;
+            assertThat(orderedCorrectionRace(fixture, row.get("id"), mutationFirst ? mutation : copy, mutationFirst ? copy : mutation))
+                    .containsExactlyElementsOf(mutationFirst ? List.of(expected, "409") : List.of("200", expected));
+        }
     }
 
     @Test

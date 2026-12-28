@@ -48,9 +48,9 @@ class LinkService implements LinkAccess {
     }
 
     @Override
-    public <T> T retryIssuance(Supplier<T> activation) {
+    public <T> T retryLinkTransaction(Supplier<T> activation) {
         if (TransactionSynchronizationManager.isActualTransactionActive())
-            throw new IllegalStateException("Issuance retry requires an outer transaction boundary");
+            throw new IllegalStateException("Link retry requires an outer transaction boundary");
         return executeRetried(activation);
     }
 
@@ -183,6 +183,18 @@ class LinkService implements LinkAccess {
     private byte[] decrypt(PaymentLink link) {
         return crypto.decrypt(link.scope().collectorId(), link.scope().obligationId(),
                 link.digest(), link.keyId(), link.ciphertext());
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Link reminderLink(long owner, long obligation, Long reviewedLinkId) {
+        if (!obligations.lockOwned(owner, obligation, false)) throw new Rejection(RESOURCE_NOT_FOUND);
+        Scope latest = links.latest(owner, obligation).orElseThrow(() -> new Rejection(PAYMENT_LINK_NOT_VALID));
+        Scope reviewed = reviewedLinkId == null ? latest : new Scope(owner, obligation, reviewedLinkId);
+        PaymentLink link = links.lock(reviewed, false).orElseThrow(() -> new Rejection(RESOURCE_NOT_FOUND));
+        if (!reviewed.equals(latest)) throw new Rejection(STALE_PAYMENT_LINK);
+        if (!link.valid()) throw new Rejection(PAYMENT_LINK_NOT_VALID);
+        return view(link);
     }
 
     @Override
