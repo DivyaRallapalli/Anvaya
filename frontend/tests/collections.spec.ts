@@ -1,9 +1,77 @@
-import { expect, test } from '@playwright/test';
+import { expect, test as baseTest } from '@playwright/test';
+import type { Request } from '@playwright/test';
+import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+
+const operations = JSON.parse(readFileSync(new URL('../scripts/api-operations.json', import.meta.url), 'utf8')) as { method: string; path: string }[];
+
+// Only approved route templates and bounded, non-sensitive metadata reach CI output.
+const routes = operations.map(operation => ({ ...operation,
+  pattern: new RegExp('^' + operation.path.replace(/\{[^}]+\}/g, '[1-9][0-9]*') + '$') }));
+function operationOf(request: Request) {
+  const path = new URL(request.url()).pathname;
+  return routes.find(route => route.method === request.method() && route.pattern.test(path));
+}
+type Observation = { method: string; route: string; status: number | 'failed'; code?: string; requestId?: string; retryAfter?: string };
+const test = baseTest.extend<{ mark: (stage: string) => void }>({
+  mark: async ({ context, page }, use, testInfo) => {
+    const observations: Observation[] = [];
+    const pending: Promise<void>[] = [];
+    let collectorRequests = 0;
+    let pageErrors = 0;
+    let consoleErrors = 0;
+    let stage = 'setup';
+    context.on('request', request => {
+      const operation = operationOf(request);
+      if (operation && !operation.path.startsWith('/api/v1/auth/') && !operation.path.startsWith('/api/v1/guest/')) collectorRequests++;
+    });
+    context.on('response', response => {
+      const operation = operationOf(response.request());
+      if (!operation) return;
+      const item: Observation = { method: operation.method, route: operation.path, status: response.status() };
+      observations.push(item);
+      if (response.status() >= 400) {
+        const headers = response.headers();
+        const correlation = headers['x-request-id'];
+        if (correlation && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(correlation)) item.requestId = correlation;
+        const retryAfter = headers['retry-after'];
+        if (retryAfter && /^[1-9][0-9]{0,5}$/u.test(retryAfter)) item.retryAfter = retryAfter;
+        pending.push(response.json().then(value => {
+          const codes = ['RATE_LIMIT_EXCEEDED', 'AUTHENTICATION_REQUIRED', 'CSRF_INVALID', 'FORBIDDEN', 'RESOURCE_NOT_FOUND',
+            'INTERNAL_ERROR', 'TEMPORARY_FAILURE', 'COMMAND_OUTCOME_UNKNOWN', 'STALE_DRAFT_VERSION', 'ROSTER_CHANGED',
+            'STALE_PAYMENT_LINK', 'INVALID_PAYMENT_LINK', 'MALFORMED_REQUEST', 'VALIDATION_FAILED'];
+          if (codes.includes(value?.code)) item.code = value.code;
+        }).catch(() => { /* Closed or aborted response; status and route remain available. */ }));
+      }
+    });
+    context.on('requestfailed', request => {
+      const operation = operationOf(request);
+      if (operation) observations.push({ method: operation.method, route: operation.path, status: 'failed' });
+    });
+    page.on('pageerror', () => { pageErrors++; });
+    page.on('console', message => { if (message.type() === 'error') consoleErrors++; });
+    await use(value => { stage = value; });
+    if (testInfo.status === 'skipped') return;
+    await Promise.allSettled(pending);
+    const statusCounts: Record<string, number> = {};
+    for (const item of observations) statusCounts[item.status] = (statusCounts[item.status] ?? 0) + 1;
+    const failed = testInfo.status !== testInfo.expectedStatus;
+    const state = failed && !page.isClosed() ? {
+      workspace: await page.getByRole('heading', { name: 'Your workspace' }).count(),
+      createForm: await page.getByLabel('Source group').count(),
+      completion: await page.getByLabel('Collection completion').count(),
+      alerts: await page.getByRole('alert').count(),
+      loading: await page.getByText(/Loading (collections|groups|financial details)…/).count(),
+    } : undefined;
+    console.log('Collection journey diagnostics ' + JSON.stringify({ stage, collectorRequests, statusCounts, pageErrors, consoleErrors,
+      errors: observations.filter(item => typeof item.status === 'number' && item.status >= 400).slice(-20),
+      ...(failed ? { state, recent: observations.slice(-20) } : {}) }));
+  },
+});
 
 test.use({ trace: 'off' });
 
-test('collection review, roster revalidation and activation support exact previews and safe replay', async ({ page, context }) => {
+test('collection review, roster revalidation and activation support exact previews and safe replay', async ({ page, context, mark }) => {
   test.setTimeout(90_000);
   let duplicateComponentKey = false;
   page.on('console', message => {
@@ -36,10 +104,20 @@ test('collection review, roster revalidation and activation support exact previe
   await page.getByRole('button', { name: 'Add to group' }).click();
   await expect(page.getByText('Participant included in group.')).toBeVisible();
 
+  async function openCollectionForm() {
+    await expect(page.getByText('Loading collections…', { exact: true })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Create collection', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Create collection', exact: true })).toBeVisible();
+    const source = page.getByLabel('Source group');
+    await expect(source.getByRole('option', { name: 'Collection roster (1 members)', exact: true })).toHaveCount(1);
+    await source.selectOption({ label: 'Collection roster (1 members)' });
+    await expect(page.getByLabel('First member', { exact: true })).toBeChecked();
+  }
+
+  mark('initial source group');
   await page.getByRole('button', { name: 'Collections', exact: true }).click();
-  await page.getByRole('button', { name: 'Create collection' }).click();
-  await page.getByLabel('Source group').selectOption({ label: 'Collection roster (1 members)' });
-  await expect(page.getByLabel('First member', { exact: true })).toBeChecked();
+  await expect(page.getByRole('heading', { name: 'No collections yet' })).toBeVisible();
+  await openCollectionForm();
   await page.getByLabel('Collection title').fill('December fees');
   await page.getByLabel('Amount per participant (INR)').fill('90071992547409.93');
   await page.getByLabel('Due date (IST)').fill('2020-12-15');
@@ -106,8 +184,7 @@ test('collection review, roster revalidation and activation support exact previe
   await page.getByRole('button', { name: 'Add to group' }).click();
   await expect(page.getByText('Participant included in group.')).toBeVisible();
   await page.getByRole('button', { name: 'Collections', exact: true }).click();
-  await page.getByRole('button', { name: 'Create collection' }).click();
-  await page.getByLabel('Source group').selectOption({ label: 'Collection roster (1 members)' });
+  await openCollectionForm();
   await page.getByLabel('Collection title').fill('January fees');
   await page.getByLabel('Amount per participant (INR)').fill('10.50');
   await page.getByLabel('Due date (IST)').fill('2027-01-20');
@@ -154,6 +231,7 @@ test('collection review, roster revalidation and activation support exact previe
   await expect(page.getByText('1 obligation issued.')).toBeVisible();
   await expect(page.getByText('Confirmed previously completed activation.')).toBeVisible();
   expect(requests).toBe(2);
+  mark('first activated dashboard');
   await page.getByRole('button', { name: 'View collection dashboard' }).click();
   await expect(page.getByRole('heading', { name: 'January fees' })).toBeVisible();
   await expect(page.getByLabel('Collection completion')).toHaveAttribute('value', '0.00');
@@ -266,10 +344,10 @@ test('collection review, roster revalidation and activation support exact previe
   await expect(page.getByRole('button', { name: 'View January fees' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Review January fees' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Review December fees' })).toBeVisible();
+  mark('repeat cycle creation');
   // Reuse the current roster for a second independent issued cycle.
   await page.unroute('**/api/v1/collections/*/activate');
-  await page.getByRole('button', { name: 'Create collection' }).click();
-  await page.getByLabel('Source group').selectOption({ label: 'Collection roster (1 members)' });
+  await openCollectionForm();
   await page.getByLabel('Collection title').fill('February fees');
   await page.getByLabel('Amount per participant (INR)').fill('20.00');
   await page.getByLabel('Due date (IST)').fill('2020-02-20');
@@ -277,12 +355,14 @@ test('collection review, roster revalidation and activation support exact previe
   await page.getByRole('button', { name: 'Activate collection' }).click();
   await page.getByRole('button', { name: 'Confirm activation', exact: true }).click();
   await expect(page.getByText('1 obligation issued.')).toBeVisible();
+  mark('repeat dashboard');
   await page.getByRole('button', { name: 'View collection dashboard' }).click();
   await expect(page.getByLabel('Collection completion')).toHaveAttribute('value', '0.00');
   await page.getByRole('button', { name: 'View First member' }).click();
   await expect(page.getByText(/Obligation \d+ · OVERDUE/)).toBeVisible();
   await page.getByRole('button', { name: 'Back to obligations' }).click();
   await page.getByRole('button', { name: 'Back to collections' }).click();
+  mark('original paid dashboard');
   await page.getByRole('button', { name: 'View January fees' }).click();
   await expect(page.getByLabel('Collection completion')).toHaveAttribute('value', '100.00');
   await page.getByRole('button', { name: 'View First member' }).click();
@@ -293,4 +373,74 @@ test('collection review, roster revalidation and activation support exact previe
   expect(requests).toBe(2);
   expect(duplicateComponentKey).toBe(false);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test('create collection remains clickable while the initial list completes', async ({ page, mark }) => {
+  test.skip(process.env.ANVAYA_LIVE_TEST !== '1', 'Requires running backend and PostgreSQL');
+  const base = process.env.ANVAYA_PACKAGED_TEST === '1'
+    ? `http://127.0.0.1:${process.env.ANVAYA_LOCAL_API_PORT ?? '8080'}` : '';
+  const password = `Fictional passphrase ${randomUUID()}`;
+  await page.goto(`${base}/register`);
+  await page.getByLabel('Display name').fill('Fictional navigation collector');
+  await page.getByLabel('Email').fill(`navigation-${randomUUID()}@example.test`);
+  await page.getByLabel('Password', { exact: true }).fill(password);
+  await page.getByRole('button', { name: 'Create account' }).click();
+  await expect(page.getByText('Account created.')).toBeVisible();
+  await page.getByLabel('Password', { exact: true }).fill(password);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('heading', { name: 'Your workspace' })).toBeVisible();
+  // Use the actual owner-scoped API to seed a single-member roster for this navigation check.
+  await page.evaluate(async () => {
+    const csrf = (await fetch('/api/v1/auth/csrf').then(response => response.json())).token;
+    async function write(path: string, method: string, body?: unknown) {
+      const response = await fetch(`/api/v1/${path}`, { method,
+        headers: { 'X-CSRF-TOKEN': csrf, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+        body: body === undefined ? undefined : JSON.stringify(body) });
+      if (!response.ok) throw new Error(`Navigation fixture HTTP ${response.status}`);
+      return response.status === 204 ? undefined : response.json();
+    }
+    const group = await write('groups', 'POST', { name: 'Navigation roster' });
+    const participant = await write('participants', 'POST', { name: 'Navigation member' });
+    await write(`groups/${group.id}/members/${participant.id}`, 'PUT');
+  });
+
+  // Release the successful real list response between pointer-down and pointer-up.
+  // This forces a layout update at the exact point an actionable button is being clicked.
+  let release!: () => void;
+  let fetched!: () => void;
+  const responseGate = new Promise<void>(resolve => { release = resolve; });
+  const responseReady = new Promise<void>(resolve => { fetched = resolve; });
+  await page.route('**/api/v1/collections?**', async route => {
+    const response = await route.fetch();
+    expect(response.status()).toBe(200);
+    fetched();
+    await responseGate;
+    await route.fulfill({ response });
+  });
+  mark('source group controlled list transition');
+  await page.getByRole('button', { name: 'Collections', exact: true }).click();
+  await responseReady;
+  const create = page.getByRole('button', { name: 'Create collection', exact: true });
+  await expect(page.getByText('Loading collections…')).toBeVisible();
+  await expect(create).toBeVisible();
+  await create.scrollIntoViewIfNeeded();
+  const before = (await create.boundingBox())!;
+  await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2);
+  await page.mouse.down();
+  try {
+    release();
+    await expect(page.getByRole('heading', { name: 'No collections yet' })).toBeVisible();
+    const after = (await create.boundingBox())!;
+    console.log('Collection action layout diagnostic ' + JSON.stringify({ verticalShift: after.y - before.y,
+      beforeHeight: before.height, afterHeight: after.height }));
+    expect(Math.abs(after.y - before.y)).toBeLessThanOrEqual(1);
+  } finally {
+    release();
+    await page.mouse.up();
+  }
+  await expect(page.getByRole('heading', { name: 'Create collection', exact: true })).toBeVisible();
+  const source = page.getByLabel('Source group');
+  await expect(source.getByRole('option', { name: 'Navigation roster (1 members)' })).toHaveCount(1);
+  await source.selectOption({ label: 'Navigation roster (1 members)' });
+  await expect(page.getByLabel('Navigation member', { exact: true })).toBeChecked();
 });

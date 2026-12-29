@@ -260,12 +260,12 @@ export function CollectionDirectory({ client, collectorId }: { client: Client; c
   function saved(draft: Draft) { navigate({ kind: 'detail', id: draft.id }); setNotice('Draft saved.'); }
   return <section className="participant-directory" aria-labelledby="collections-title">
     <h2 id="collections-title">Collections</h2>
+    {view.kind === 'list' && <Button onClick={() => navigate({ kind: 'create' })}>Create collection</Button>}
     {notice && <Status>{notice}</Status>}
     {error && <ErrorState>{error} <Button onClick={refresh}>Retry</Button></ErrorState>}
     {view.kind !== 'list' && <Button disabled={activating || uncertain} onClick={() => navigate({ kind: 'list' })}>Back to collections</Button>}
     {loading && <Loading>Loading collections…</Loading>}
     {view.kind === 'list' && <>
-      <Button onClick={() => navigate({ kind: 'create' })}>Create collection</Button>
       {!loading && list?.items.length === 0 && <EmptyState title="No collections yet">Create a draft using a reusable group.</EmptyState>}
       {list?.items.map(item => <Card key={item.id} title={item.title}>
         <p>{item.status === "DRAFT" ? "Draft" : "Activated"} · {item.selectedParticipantCount} participants</p>
