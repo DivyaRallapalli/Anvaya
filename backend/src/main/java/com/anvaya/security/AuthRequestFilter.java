@@ -16,7 +16,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 import static com.anvaya.config.http.Problems.Code.*;
 
-/** Security checks before CSRF and controller decoding. Forwarded headers are ignored. */
+/** Security checks before CSRF and controller decoding. Uses the container-resolved remote address; direct forwarding headers are ignored. */
 public final class AuthRequestFilter extends OncePerRequestFilter {
     public static final String AUTHENTICATED_AT = AuthRequestFilter.class.getName() + ".authenticatedAt";
     private static final Set<String> BOOTSTRAP = Set.of("GET /api/v1/auth/csrf", "POST /api/v1/auth/register", "POST /api/v1/auth/sign-in");

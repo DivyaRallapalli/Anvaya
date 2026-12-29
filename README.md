@@ -2,7 +2,73 @@
 
 Anvaya is a collection-management application for reusable participant rosters, individual full-payment obligations, private guest links, simulated payments, external payment recording, reconciliation and reminder preparation.
 
-IMP-004 establishes collector account registration, sign-in, protected workspace entry and sign-out on the engineering foundation. Collection-management features follow in subsequent approved tasks. See [PLAN-001](docs/planning/implementation-plan.md) and [IMP-004 verification evidence](evidence/implement/IMP-004.md).
+Independent tuition teachers, trip organizers and other small-group collectors can reuse rosters, issue a collection with fixed full-payment obligations and see exactly who still owes money. Anvaya helps match payments, correct external receipts and prepare individual reminders.
+
+**Simulation only.** Anvaya does not transfer any real money. It simulates payment outcomes and records payments received externally. Guests use private links without needing accounts.
+
+## Try the runnable release
+
+Install Docker Engine/Desktop with Compose v2, Git and OpenSSL. From a fresh checkout and shell without development configuration overrides, create a separate external configuration directory and isolated named Compose project. Choose a free loopback port (8080 below). The helper creates unique fictional credentials and a keyring; keep the directory to restart the same database.
+
+```sh
+release/provision.sh "$HOME/anvaya-review-release" 8080
+release_compose() {
+  docker compose --env-file "$HOME/anvaya-review-release/release.env" \
+    -p anvaya-review-release -f compose.release.yaml -f compose.release.local.yaml "$@"
+}
+release_compose up --build -d --wait --wait-timeout 240
+release_compose exec -T app curl -fsS http://127.0.0.1:8081/actuator/health
+```
+
+Open [http://127.0.0.1:8080](http://127.0.0.1:8080), create an account with a fictional email and strong password, and sign in. Create a participant, add them to a group, create a collection, review and activate it, then copy its private payment link. Open the link in a separate browser window and use **Start simulated payment**. Refresh the collector's financial details after the outcome. The packaged React interface and API use the same origin.
+
+`release_compose stop` stops services while preserving the named database volume; `release_compose up -d --wait --no-build` starts them again. Retain the generated credentials and keyring. The release project is independent of the developer Compose project below. See [release operations](release/README.md) for the production configuration, operational procedures, and verification boundaries.
+
+### Fictional deterministic demonstration
+
+Use a separate fresh directory, distinct project and port to avoid affecting any prior data.
+
+```sh
+release/provision.sh "$HOME/anvaya-review-demo" 8082
+demo_compose() {
+  docker compose --env-file "$HOME/anvaya-review-demo/release.env" \
+    -p anvaya-review-demo -f compose.release.yaml -f compose.release.local.yaml \
+    -f compose.release.demo.yaml "$@"
+}
+ANVAYA_DEMO_SEED=true demo_compose up --build -d --wait --wait-timeout 240
+# Read only the fictional demo password in your own terminal.
+sed -n 's/^ANVAYA_DEMO_PASSWORD=//p' "$HOME/anvaya-review-demo/release.env"
+```
+
+Open [http://127.0.0.1:8082](http://127.0.0.1:8082). Sign in as `simulation-demo@example.test` using the generated password. Open **Collections → Simulation demonstration**.
+
+1. View **Successful Payment**, copy its payment link, open it in a separate window and start a simulated payment. Wait for success.
+2. View **Failure Retry**, copy its payment link, open it and start a simulated payment. Wait for the failed outcome, then deliberately retry and wait for success.
+3. Refresh financial details in the collector window. Inspect attempt and delivery history and return to obligations to see 100% completion.
+4. Create and activate a fresh collection using the same fictional roster. Open an unpaid obligation, record a fictional cash payment received externally, inspect its receipt and reverse it with a correction reason. The original receipt remains in history and the outstanding amount returns.
+5. On an outstanding eligible obligation, preview and copy an individual reminder. No message is sent automatically.
+
+After successful seed initialization, run `demo_compose up -d --wait --no-build` without the seed override to install the normal restart configuration. Use `demo_compose stop` and `demo_compose up -d --wait --no-build` for subsequent sessions. Keep the external configuration and volume. To repeat the deterministic payment sequence, create a new collection titled **Simulation demonstration** with the same roster. The production profile disables the demo policy and seed.
+
+## Architecture and acceptance
+
+```mermaid
+flowchart LR
+  C[Collector browser] --> A[Spring Boot + React static assets]
+  G[Guest browser] --> A
+  A --> M[Eight business capability modules]
+  M --> P[(PostgreSQL)]
+  W[Durable simulation worker and timeout sweeper] --> M
+  W --> P
+```
+
+One modular monolith coordinates reviewed activation, private links, full-payment acceptance, manual correction, reconciliation and reminders. PostgreSQL transactions and durable asynchronous processing preserve financial history, deadlines, idempotency and exact money arithmetic.
+
+IMP-017 local acceptance recorded **59/59 P0 requirements, 9/9 user journeys, 38/38 API operations, 46/46 DB scenarios and 37/37 P0 API/security scenarios**. The isolated workload used 100 participants, 12 cycles, five concurrent clients and 204/204 interactive requests within two seconds (median 8.69 ms, p95 29.94 ms). This is macOS arm64 loopback with Docker PostgreSQL, and the setup used an isolated raised collector admission budget. Representative deployment performance remains to be measured. The durable worker process-kill recovery was executed in IMP-015; the corrected IMP-017 CI was reported passed by the product owner. [Acceptance evidence](evidence/implement/IMP-017.md) · [Workload measurements](evidence/test/IMP-017-workload.md) · [Lifecycle evidence index](evidence/README.md) · [IMP-018 release evidence](evidence/implement/IMP-018.md).
+
+Approved specifications: [Product requirements](docs/requirements/product-requirements.md), [architecture](docs/architecture/high-level-architecture.md), [domain and database](docs/architecture/domain-model-and-database-design.md), [API and security](docs/architecture/api-contracts-and-security-design.md), [OpenAPI](docs/architecture/openapi.yaml), [implementation plan](docs/planning/implementation-plan.md).
+
+Known deferred scope includes real payments, automatic messaging, partial payments, multi-collector organizations, automated backup recovery and high availability. Public hosting and release publication require separate authorization. See [release notes](release/0.1.0.md).
 
 ## Technology and prerequisites
 
@@ -17,7 +83,7 @@ Spring Boot's managed dependency set and the Node 24 LTS line minimize independe
 ## Repository structure
 
 - `backend/` — Java application, Maven wrappers, configuration, changelog and backend tests.
-- `backend/src/main/java/com/anvaya/` — eight capability packages (`identity`, `participants`, `collections`, `obligations`, `links`, `simulation`, `reconciliation`, `reminders`) plus `config`. Future public module interfaces belong in `api` subpackages and private implementation in `internal`; application orchestration will have its own package.
+- `backend/src/main/java/com/anvaya/` — eight capability packages (`identity`, `participants`, `collections`, `obligations`, `links`, `simulation`, `reconciliation`, `reminders`) plus `config`. Public module interfaces live in `api` subpackages and private implementation in `internal`; application orchestration coordinates capability modules.
 - `frontend/` — React shell, npm lockfile, Vite proxy, TypeScript/ESLint and Playwright tests.
 - `compose.yaml` and `.env.example` — local PostgreSQL and development configuration.
 - `.github/workflows/verify.yml` — CI build and verification.
@@ -120,7 +186,7 @@ If an existing local application occupies the default ports, run the packaged se
 
 ### HTTP and UI conventions
 
-Run `npm run validate:api` from `frontend/` to lint the approved OpenAPI 3.1 contract, resolve references, validate schema examples using JSON Schema 2020-12, and compare all operation IDs and routes to [the operation manifest](frontend/scripts/api-operations.json). Mark an operation implemented when its production MVC mapping exists. The backend context test compares actual mappings to the manifest. IMP-005 adds four participant operations to the five account operations (nine of 38).
+Run `npm run validate:api` from `frontend/` to lint the approved OpenAPI 3.1 contract, resolve references, validate schema examples using JSON Schema 2020-12, and compare all operation IDs and routes to [the operation manifest](frontend/scripts/api-operations.json). Mark an operation implemented when its production MVC mapping exists. The backend context test compares actual mappings to the manifest. All 38 approved operations are implemented.
 
 Use explicit string DTO fields for IDs, versions, paise and unbounded counts. Convert with `ApiValues` at the boundary and map invalid parsed values to `ApiInputException.invalidField`; use `malformed` for rejected query/path syntax. The strict JSON configuration rejects incompatible types before DTO validation. API responses use the configurable `anvaya.http.problem-type-base` URI prefix, server-generated correlation IDs and no-store caching. Keep entity mappings internal. The frontend `precision.ts` uses BigInt and exact decimal strings; use `collectorClient` with a response decoder, an in-memory CSRF provider and an optional expiry callback. UI primitives are in `ui.tsx`. Guest reads use the separate stateless PaymentLink boundary and a dedicated memory-only frontend request client.
 
@@ -151,7 +217,7 @@ Default configuration requires external `ANVAYA_DB_URL`, `ANVAYA_RUNTIME_USER`, 
 
 IMP-002 creates all twelve domain tables. The migration login owns the schema, Liquibase metadata and domain objects. A provisioned NOLOGIN role, `anvaya_application`, grants the runtime login domain SELECT, INSERT, approved column updates and membership/selection deletion. Runtime cannot alter schema or Liquibase metadata, delete financial history, or update original payment facts and result deliveries. Eligibility, exact-set issuance, irreversible transitions and scoped access still require the approved application transactions.
 
-For production provisioning in IMP-018, an operator must provision a private UTF-8 PostgreSQL database, a non-superuser migration login owning the application schema, the `anvaya_application` NOLOGIN role, and a separate non-superuser runtime login inheriting that role. Restrict PUBLIC schema creation and database access, supply credentials through the deployment secret configuration, and verify grants and backup/restore before release. The local bootstrap script is for local development volumes. Production HTTPS/proxy, backup recovery, versioned images and deployment validation remain deferred.
+For production provisioning, an operator must provision a private UTF-8 PostgreSQL database, a non-superuser migration login owning the application schema, the `anvaya_application` NOLOGIN role, and a separate non-superuser runtime login inheriting that role. Restrict PUBLIC schema creation and database access, supply credentials through the deployment secret configuration, and verify grants and backup/restore before release. The release Compose initialization invokes the same provisioning SQL on its own empty dedicated volume; existing developer volumes continue to use the unchanged developer procedure. For release provisioning and HTTPS configuration, see [release operations](release/README.md). Backup recovery remains P1 and production deployment validation requires an authorized host.
 
 Migrations are forward-only. Preserve applied changesets and review every new additive changeset against a disposable PostgreSQL copy before applying to an existing database. PostgreSQL transactional DDL rolls back a failing changeset, while earlier independently committed changesets remain applied. The initial schema has no automatic destructive rollback. Recover using an approved forward fix or a separately validated backup/restore procedure. Keep the named volume intact. See [IMP-002 evidence](evidence/implement/IMP-002.md) for verification and remaining service-level work.
 
@@ -182,7 +248,7 @@ Server-side configuration (Spring property names, configurable via the correspon
 | `anvaya.simulation.timeout-sweep-delay` / `timeout-batch` | `5s` / 100 (1–500) |
 | `anvaya.simulation.worker-enabled` | `true`; isolated tests can disable the scheduled worker for controlled transaction barriers |
 
-New-attempt admission remains five per obligation per minute by default. Pending replays consume the ordinary guest request budget. The timeout sweep and authorized status reads use post-lock PostgreSQL wall-clock time. Recovery reschedules expired claims or retains an EXHAUSTED record with a safe diagnostic code, without revising the business deadline. Exhausted work requires operator investigation; do not alter accepted financial facts or reset deadlines. The worker uses bounded event/disposition counters, queue depth and oldest-ready age gauges, and delay/processing timers in Micrometer and structured lifecycle logs. Management exposure remains restricted to health. Operational metrics collection and alerting infrastructure are planned for release preparation.
+New-attempt admission remains five per obligation per minute by default. Pending replays consume the ordinary guest request budget. The timeout sweep and authorized status reads use post-lock PostgreSQL wall-clock time. Recovery reschedules expired claims or retains an EXHAUSTED record with a safe diagnostic code, without revising the business deadline. Exhausted work requires operator investigation; do not alter accepted financial facts or reset deadlines. The worker uses bounded event/disposition counters, queue depth and oldest-ready age gauges, and delay/processing timers in Micrometer and structured lifecycle logs. Development management exposure remains restricted to health. The production release overlay exposes metrics only on the container loopback management listener; consult [release operations](release/README.md).
 
 #### Isolated deterministic demo
 

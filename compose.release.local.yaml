@@ -1,0 +1,9 @@
+services:
+  app:
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+    ports:
+      - '127.0.0.1:${ANVAYA_APP_PORT:-8080}:8080'
+    networks: [database, local]
+networks:
+  local: {}

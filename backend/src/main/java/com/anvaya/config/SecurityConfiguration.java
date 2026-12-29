@@ -15,6 +15,7 @@ import org.springframework.security.web.authentication.session.*;
 import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
 import org.springframework.boot.actuate.autoconfigure.security.servlet.EndpointRequest;
 import org.springframework.boot.actuate.health.HealthEndpoint;
+import org.springframework.boot.actuate.metrics.MetricsEndpoint;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
@@ -106,7 +107,7 @@ public class SecurityConfiguration {
                 .addFilterBefore(new AuthRequestFilter(problems, limits, publicOrigin, absoluteLifetime,
                         authLimit, authWindow, collectorLimit, collectorWindow, signInLimit, signInWindow, registerLimit, registerWindow), CsrfFilter.class)
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers(EndpointRequest.to(HealthEndpoint.class)).permitAll()
+                        .requestMatchers(EndpointRequest.to(HealthEndpoint.class, MetricsEndpoint.class)).permitAll()
                         .requestMatchers(EndpointRequest.toAnyEndpoint()).denyAll()
                         .requestMatchers(HttpMethod.GET, "/", "/index.html", "/assets/**", "/sign-in", "/register", "/workspace", "/pay").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/auth/csrf").permitAll()

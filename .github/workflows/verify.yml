@@ -2,6 +2,7 @@ name: Verify
 on:
   push:
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -69,3 +70,59 @@ jobs:
           curl --fail --silent http://127.0.0.1:8081/actuator/health > /dev/null
           curl --fail --silent http://127.0.0.1:8080/ | grep -q '<title>Anvaya</title>'
           ANVAYA_LIVE_TEST=1 ANVAYA_PACKAGED_TEST=1 npm --prefix frontend run test:e2e -- --workers=1 --retries=0
+  release-smoke:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version-file: frontend/.node-version
+      - uses: docker/setup-compose-action@364cc21a5de5b1ee4a7f5f9d3fa374ce0ccde746
+        with:
+          version: v2.40.3
+      - name: Verify isolated versioned runnable release
+        shell: bash
+        run: |
+          set -euo pipefail
+          secret_dir="$RUNNER_TEMP/anvaya-release-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          release/provision.sh "$secret_dir" 28098
+          compose=(docker compose --env-file "$secret_dir/release.env" -p "anvaya-rc-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" -f compose.release.yaml -f compose.release.local.yaml -f compose.release.demo.yaml)
+          trap '"${compose[@]}" down -v; rm -rf "$secret_dir"' EXIT
+          ANVAYA_DEMO_SEED=true "${compose[@]}" up --build -d --wait --wait-timeout 240
+          node release/smoke.mjs "$secret_dir/release.env" pay
+          npm install --global npm@11.19.0
+          npm --prefix frontend ci
+          (cd frontend && npx playwright install --with-deps chromium)
+          ANVAYA_LOCAL_API_PORT=28098 ANVAYA_LOCAL_UI_PORT=25198 ANVAYA_LIVE_TEST=1 ANVAYA_PACKAGED_TEST=1 ANVAYA_DEMO_TEST=1 \
+            npm --prefix frontend run test:e2e -- tests/smoke.spec.ts tests/simulation.spec.ts \
+            --grep 'packaged Spring Boot|failed simulated payment' --project=desktop --workers=1 --retries=0 --trace=off
+          # Disable the one-time seed before a replacement container starts.
+          "${compose[@]}" up -d --wait --wait-timeout 240 --no-build
+          node release/smoke.mjs "$secret_dir/release.env" recheck
+          "${compose[@]}" restart app
+          "${compose[@]}" up -d --wait --wait-timeout 240 --no-build
+          node release/smoke.mjs "$secret_dir/release.env" recheck
+      - name: Verify production configuration on isolated loopback TLS
+        shell: bash
+        run: |
+          set -euo pipefail
+          secret_dir="$RUNNER_TEMP/anvaya-prod-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          release/provision.sh "$secret_dir" 28443
+          mkdir "$secret_dir/tls"
+          chmod 0755 "$secret_dir/tls"
+          openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 -subj /CN=localhost \
+            -addext 'subjectAltName=DNS:localhost' -keyout "$secret_dir/tls/privkey.pem" \
+            -out "$secret_dir/tls/fullchain.pem" >/dev/null 2>&1
+          chmod 0444 "$secret_dir/tls/"*.pem
+          export ANVAYA_PUBLIC_ORIGIN=https://localhost:28443 ANVAYA_HTTPS_BIND=127.0.0.1 ANVAYA_HTTPS_PORT=28443
+          export ANVAYA_TLS_DIR="$secret_dir/tls"
+          compose=(docker compose --env-file "$secret_dir/release.env" -p "anvaya-prod-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" -f compose.release.yaml -f compose.release.prod.yaml)
+          trap '"${compose[@]}" down -v; rm -rf "$secret_dir"' EXIT
+          "${compose[@]}" up -d --wait --wait-timeout 240 --no-build
+          NODE_EXTRA_CA_CERTS="$secret_dir/tls/fullchain.pem" node release/prod-smoke.mjs https://localhost:28443
+          "${compose[@]}" exec -T app curl -fsS http://127.0.0.1:8081/actuator/health >/dev/null
+          "${compose[@]}" exec -T app curl -fsS http://127.0.0.1:8081/actuator/metrics >/dev/null

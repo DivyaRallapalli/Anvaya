@@ -1,0 +1,68 @@
+services:
+  postgres:
+    image: postgres:17.12-bookworm@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8
+    environment:
+      POSTGRES_DB: anvaya
+      POSTGRES_USER: anvaya_bootstrap
+      POSTGRES_PASSWORD: ${ANVAYA_BOOTSTRAP_PASSWORD:?Supply external bootstrap password}
+      ANVAYA_MIGRATION_USER: anvaya_migration
+      ANVAYA_MIGRATION_PASSWORD: ${ANVAYA_MIGRATION_PASSWORD:?Supply external migration password}
+      ANVAYA_RUNTIME_USER: anvaya_runtime
+      ANVAYA_RUNTIME_PASSWORD: ${ANVAYA_RUNTIME_PASSWORD:?Supply external runtime password}
+    volumes:
+      - release-data:/var/lib/postgresql/data
+      - ./database/provision-local.sql:/docker-entrypoint-initdb.d/10-anvaya.sql:ro
+    networks: [database]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U anvaya_bootstrap -d anvaya']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    mem_limit: 1g
+  app:
+    image: anvaya:${ANVAYA_IMAGE_TAG:?Set image tag}
+    build:
+      context: .
+      args:
+        VERSION: ${ANVAYA_IMAGE_TAG}
+        REVISION: ${ANVAYA_SOURCE_REVISION:?Set source revision}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: prod
+      SERVER_ADDRESS: 0.0.0.0
+      SERVER_SHUTDOWN: graceful
+      SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE: 30s
+      ANVAYA_DB_URL: jdbc:postgresql://postgres:5432/anvaya
+      ANVAYA_MIGRATION_USER: anvaya_migration
+      ANVAYA_MIGRATION_PASSWORD: ${ANVAYA_MIGRATION_PASSWORD}
+      ANVAYA_RUNTIME_USER: anvaya_runtime
+      ANVAYA_RUNTIME_PASSWORD: ${ANVAYA_RUNTIME_PASSWORD}
+      ANVAYA_PUBLIC_ORIGIN: ${ANVAYA_PUBLIC_ORIGIN:?Set canonical origin}
+      ANVAYA_LINK_ACTIVE_KEY_ID: ${ANVAYA_LINK_ACTIVE_KEY_ID:?Set key ID}
+      ANVAYA_LINK_KEY_FILE: /run/anvaya/keyring
+      ANVAYA_LINK_ENCRYPTION_BUDGET: ${ANVAYA_LINK_ENCRYPTION_BUDGET:-10000}
+      JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=70
+    volumes:
+      - type: bind
+        source: ${ANVAYA_LINK_KEY_FILE:?Set external keyring path}
+        target: /run/anvaya/keyring
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [database]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    # Each application process consumes a reserved key budget. Start explicitly.
+    restart: "no"
+    stop_grace_period: 40s
+    mem_limit: 1g
+networks:
+  database:
+    internal: true
+volumes:
+  release-data:
